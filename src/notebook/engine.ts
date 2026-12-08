@@ -1,6 +1,6 @@
 import { chatCompletionDetailed } from "../deepseek";
 import type { DeepSeekVoiceSettings } from "../settings";
-import { buildNotebookRequest, checkCitations, type NotebookSource, type StudioAction } from "./core";
+import { buildNotebookRequest, checkCitations, checkMindmap, type NotebookSource, type StudioAction } from "./core";
 
 export * from "./core";
 
@@ -20,6 +20,7 @@ export async function runNotebook(
 		...response,
 		references: request.references,
 		citations: checkCitations(response.text, request.references),
+		mindmap: action === "mind-map" ? checkMindmap(response.text) : null,
 		partial: request.partial,
 	};
 }

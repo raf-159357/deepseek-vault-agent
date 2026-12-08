@@ -98,6 +98,8 @@ export interface ChatResult {
 	usage: Usage;
 	/** 实际使用的模型（带图时可能临时是 flash） */
 	model: string;
+	finishReason: string;
+	complete: boolean;
 }
 
 /** 和 chatCompletion 一样，只是把用量也带出来（界面要显示缓存命中） */
@@ -155,7 +157,8 @@ export async function chatCompletionDetailed(
 	if (!content || !content.trim()) {
 		throw new ApiError(F.emptyReply());
 	}
-	return { text: content, usage: parseUsage(get(data, "usage")), model };
+	const finishReason = asString(get(data, "choices", 0, "finish_reason")) || "unknown";
+	return { text: content, usage: parseUsage(get(data, "usage")), model, finishReason, complete: finishReason === "stop" };
 }
 
 export async function chatCompletion(
@@ -223,14 +226,15 @@ export async function transcribe(settings: DeepSeekVoiceSettings, wav: Uint8Arra
 export async function postJson(
 	settings: DeepSeekVoiceSettings,
 	path: string,
-	body: Record<string, unknown>
+	body: Record<string, unknown>,
+	options: { retry?: boolean } = {}
 ): Promise<unknown> {
 	if (!settings.apiKey || !settings.apiKey.trim()) {
 		throw new ApiError(s("errNoKey"));
 	}
 
 	// 手机上切来切去，网络抖一下就整段白跑太亏。重试两次，退避 0.8s / 2s。
-	const RETRY_DELAYS = [800, 2000];
+	const RETRY_DELAYS = options.retry === false ? [] : [800, 2000];
 	let res: Awaited<ReturnType<typeof requestUrl>> | null = null;
 	let lastErr = "";
 	for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
@@ -280,6 +284,7 @@ export interface ToolsReply {
 	toolCalls: ToolCall[];
 	/** 这次请求的输入/输出 token 与缓存命中情况 */
 	usage: Usage;
+	finishReason: string;
 }
 
 /**
@@ -290,7 +295,8 @@ export async function chatWithTools(
 	settings: DeepSeekVoiceSettings,
 	messages: AgentMessage[],
 	tools: unknown[],
-	modelOverride?: string
+	modelOverride?: string,
+	options: { retry?: boolean } = {}
 ): Promise<ToolsReply> {
 	const body: Record<string, unknown> = {
 		model: modelOverride || settings.model,
@@ -303,7 +309,7 @@ export async function chatWithTools(
 	};
 	if (!settings.thinking) body.temperature = settings.temperature;
 
-	const data = await postJson(settings, "/chat/completions", body);
+	const data = await postJson(settings, "/chat/completions", body, options);
 	const message = get(data, "choices", 0, "message");
 	if (!asRecord(message)) {
 		throw new ApiError(F.line("DeepSeek 没有返回 message，可能是接口地址不对。", "DeepSeek returned no message — the Base URL may be wrong."));
@@ -321,5 +327,5 @@ export async function chatWithTools(
 		}))
 		.filter((c) => c.function.name);
 
-	return { content: asString(get(message, "content")) ?? "", toolCalls, usage: parseUsage(get(data, "usage")) };
+	return { content: asString(get(message, "content")) ?? "", toolCalls, usage: parseUsage(get(data, "usage")), finishReason: asString(get(data, "choices", 0, "finish_reason")) || "unknown" };
 }

@@ -56,9 +56,27 @@ export interface Skill {
 		moc?: string;
 	};
 	defaults: SkillMine;
+	/** 这个技能支持哪些补充开关（由各技能的产物形态决定） */
+	controls: ToggleKey[];
 }
 
 export const EMPTY_MINE: SkillMine = { extraPrompt: "", toggles: {} };
+
+export type ToggleKey = keyof SkillToggles;
+
+/**
+ * 开关目录：文案与说明集中在这里。
+ * 哪些开关对哪个技能有意义，由 Skill.controls 决定 —— 手帐不该出现「出自测题」，
+ * 思维框架提取也不该出现「估算热量」，所以不能再像以前那样五个开关全局铺一遍。
+ */
+export const TOGGLE_SPECS: Record<ToggleKey, { label: string; desc: string }> = {
+	graph: { label: "生成关系图谱", desc: "用 mermaid 画概念之间的关系" },
+	links: { label: "概念自动建双链", desc: "核心概念用 [[双链]] 包起来" },
+	questions: { label: "出自我检测题", desc: "末尾放几道题，答案折叠" },
+	cards: { label: "附闪卡块", desc: "问题 :: 答案，供 Spaced Repetition 直接吃" },
+	calories: { label: "估算热量", desc: "手帐里给吃的补一行热量" },
+	newFile: { label: "一律新建文件", desc: "不追加到已有笔记" },
+};
 
 /* ——————————————————————————— 学习拆解 ——————————————————————————— */
 
@@ -93,6 +111,7 @@ const STUDY: Skill = {
 		moc: "学习/学习 MOC.md",
 	},
 	defaults: { extraPrompt: "", toggles: { graph: true, links: true, questions: true } },
+	controls: ["graph", "links", "questions", "newFile"],
 };
 
 /* ——————————————————————————— 文献拆解 ——————————————————————————— */
@@ -132,6 +151,7 @@ const PAPER: Skill = {
 		moc: "文献/文献 MOC.md",
 	},
 	defaults: { extraPrompt: "", toggles: { graph: true, questions: true } },
+	controls: ["graph", "links", "questions", "newFile"],
 };
 
 /* ——————————————————————————— 手帐打卡 ——————————————————————————— */
@@ -165,6 +185,7 @@ const JOURNAL: Skill = {
 		moc: "手帐/手帐 MOC.md",
 	},
 	defaults: { extraPrompt: "", toggles: { calories: false } },
+	controls: ["calories", "newFile"],
 };
 
 /* ——————————————————————————— 期末复习 ——————————————————————————— */
@@ -204,20 +225,21 @@ const EXAM: Skill = {
 		moc: "期末复习/00-总览.md",
 	},
 	defaults: { extraPrompt: "", toggles: { graph: true, links: true, questions: true, cards: true } },
+	controls: ["graph", "links", "questions", "cards", "newFile"],
 };
 
-/* ——————————————————————————— 女娲蒸馏 ——————————————————————————— */
+/* ——————————————————————————— 思维框架提取（原「女娲蒸馏」） ——————————————————————————— */
 
 const NUWA: Skill = {
 	id: "nuwa",
-	name: "女娲蒸馏",
-	icon: "娲",
+	name: "思维框架提取",
+	icon: "框",
 	color: "#6e4b7e",
-	desc: "蒸馏一位思想者，做成本库的思维顾问",
+	desc: "把一个人/流派的思考方式提炼成可复用的视角卡",
 	inputs: ["text", "link", "file"],
 	builtin: {
 		fragment: [
-			"你在帮用户把一位思想家 / 专家 / 高手的思维方式蒸馏成一张可复用的「视角卡」，存进他的 Vault 当顾问。",
+			"你在帮用户把一位思想家 / 专家 / 流派的**思考方式**提炼成一张可复用的「视角卡」，存进他的 Vault 当顾问。提取的是他怎么看世界（心智模型、判断规则），不是他说过什么。不要写成人物传记或语录摘抄。",
 			"先分流，再动手：",
 			"- 直接路径：用户给了明确人物或主题（「蒸馏费曼」「芒格怎么看这件事」）→ 直接调研后蒸馏。",
 			"- 诊断路径：用户给的是模糊困惑（「总是分析瘫痪怎么办」）→ 先用 1 轮问清定位维度（决策/学习/写作/人际/研究），再推荐 2–3 位最匹配的思想者并说明为什么是他，等用户选定后再蒸馏。不要替用户拍板。",
@@ -229,7 +251,7 @@ const NUWA: Skill = {
 			"4. 反模式清单：这个人绝对不会做什么，为什么。",
 			"5. 诚实边界：这套思维做不到什么、容易在哪些场景失灵，不许吹成万能。",
 			"最后给「怎么用」：3 个用户自己的真实场景，各写一句「按 [[人物-视角]] 会先问什么」。",
-			"落盘契约：新建 `思维顾问/{人物名}-视角.md`，然后 read_note 读 `思维顾问/女娲 MOC.md`，读到了就 append 一条 [[{人物名}-视角]] 并归到对应分组；读不到就新建这个 MOC 并写最小骨架。",
+			"落盘契约：新建 `思维顾问/{人物名}-视角.md`，然后 read_note 读 `思维顾问/思维顾问 MOC.md`，读到了就 append 一条 [[{人物名}-视角]] 并归到对应分组；读不到就新建这个 MOC 并写最小骨架。",
 			"不许编造此人没说过的话；引用他的原话要给出来源，找不到出处就写「大意是」。",
 		].join("\n"),
 		outline: ["一句话画像", "核心心智模型", "决策启发式", "表达 DNA", "反模式清单", "诚实边界", "怎么用"],
@@ -238,9 +260,10 @@ const NUWA: Skill = {
 		tools: ["search_notes", "read_note", "read_url", "web_search", "list_folder", "write_note"],
 		defaultMode: "create-note",
 		folder: "思维顾问",
-		moc: "思维顾问/女娲 MOC.md",
+		moc: "思维顾问/思维顾问 MOC.md",
 	},
 	defaults: { extraPrompt: "", toggles: { links: true } },
+	controls: ["links", "newFile"],
 };
 
 
@@ -270,6 +293,7 @@ const FREE: Skill = {
 		folder: "",
 	},
 	defaults: { extraPrompt: "", toggles: {} },
+	controls: ["links", "newFile"],
 };
 
 export const SKILLS: Skill[] = [STUDY, EXAM, PAPER, JOURNAL, NUWA, FREE];
@@ -302,7 +326,13 @@ export function buildSkillPrompt(skill: Skill, mine?: SkillMine): string {
 	if (skill.builtin.outline.length) {
 		lines.push(`章节顺序：${skill.builtin.outline.join(" / ")}`);
 	}
-	const toggles = toggleLines({ ...skill.defaults.toggles, ...m.toggles });
+	// 只让这个技能支持的开关生效：老数据里可能残留别的技能的开关，不能让它偷偷改产物
+	const mergedToggles = { ...skill.defaults.toggles, ...m.toggles };
+	const effective: SkillToggles = {};
+	for (const key of skill.controls) {
+		if (mergedToggles[key] !== undefined) effective[key] = mergedToggles[key];
+	}
+	const toggles = toggleLines(effective);
 	if (toggles.length) lines.push(...toggles);
 	const moc = (m.moc || skill.builtin.moc || "").trim();
 	if (moc) {

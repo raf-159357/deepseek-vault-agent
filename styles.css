@@ -2135,6 +2135,13 @@
 	touch-action: manipulation;
 }
 
+.dsv-studio-image img {
+	display: block;
+	max-width: 100%;
+	max-height: 320px;
+	object-fit: contain;
+}
+
 .is-mobile .dsv-studio-modal {
 	width: 100%;
 	max-width: 100%;
@@ -2151,4 +2158,16 @@
 .is-mobile .dsv-studio-actions button {
 	min-height: 38px;
 	padding: 6px 14px;
+}
+
+/* 真机反馈：大肥鱼的可点区域比看起来小。整块扩大 14px，且显式允许指针事件。 */
+.dsv-fab {
+	pointer-events: auto;
+}
+
+.dsv-fab::after {
+	content: "";
+	position: absolute;
+	inset: -14px;
+	border-radius: 50%;
 }

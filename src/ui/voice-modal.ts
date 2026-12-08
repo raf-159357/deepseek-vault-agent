@@ -61,6 +61,7 @@ export class VoiceModal extends Modal {
 	private visionHinted = false;
 	private usage: Usage | null = null;
 	private usedModel = "";
+	private finishReason = "unknown";
 	/** 这一轮带的图片占位符，写入时才知道图该落到哪篇笔记 */
 	private lastShotTokens: string[] = [];
 
@@ -374,6 +375,7 @@ export class VoiceModal extends Modal {
 			const raw = detail.text;
 			this.usage = detail.usage;
 			this.usedModel = detail.model;
+			this.finishReason = detail.finishReason;
 			this.plugin.recordUsage(detail.usage);
 			// 图已发出，清掉缩略图，避免重试时重复带同一张
 			this.images = [];
@@ -383,7 +385,7 @@ export class VoiceModal extends Modal {
 			if (result.action !== this.mode && result.action !== "create-note") result.action = this.mode;
 			this.lastResult = result;
 
-			if (this.plugin.settings.requireConfirm) {
+			if (this.plugin.settings.requireConfirm || !detail.complete) {
 				this.renderPreview(result);
 			} else {
 				await this.applyResult();
@@ -398,6 +400,7 @@ export class VoiceModal extends Modal {
 
 	private renderPreview(res: VoiceResult): void {
 		this.resultEl.empty();
+		if (this.finishReason !== "stop") this.resultEl.createDiv({ cls: "dsv-notes", text: `生成未确认完整结束（${this.finishReason}），内容可能截断。请检查后再决定是否写入。` });
 		const summary = this.resultEl.createDiv({ cls: "dsv-summary" });
 		summary.setText(res.summary ? `${res.summary}\n${describeResult(res, this.ctx)}` : describeResult(res, this.ctx));
 

@@ -1,6 +1,6 @@
 import { Modal, Notice } from "obsidian";
 import type DeepSeekVoicePlugin from "../main";
-import { getSkill, type SkillMine, type SkillToggles } from "../skills";
+import { getSkill, TOGGLE_SPECS, type SkillMine, type ToggleKey } from "../skills";
 
 /**
  * 单个功能的「我的补充」。
@@ -36,13 +36,13 @@ export class SkillMineModal extends Modal {
 			text: "基座模板会随插件升级，这里写的只属于你自己，升级不会丢。安全与事实类规则（不编造、写操作要确认）不在这里改。",
 		});
 
-		const toggles: Array<[keyof SkillToggles, string, string]> = [
-			["graph", "生成关系图谱", "用 mermaid 画概念之间的关系"],
-			["links", "概念自动建双链", "核心概念用 [[双链]] 包起来"],
-			["questions", "出自我检测题", "末尾放几道题，答案折叠"],
-			["calories", "估算热量", "手帐里给吃的补一行热量"],
-			["newFile", "一律新建文件", "不追加到已有笔记"],
-		];
+		// 只显示这个技能真正有的开关：手帐不出自测题，思维框架提取不谈热量
+		const keys: ToggleKey[] = skill.controls.length ? skill.controls : ["newFile"];
+		const toggles: Array<[ToggleKey, string, string]> = keys.map((key) => [
+			key,
+			TOGGLE_SPECS[key].label,
+			TOGGLE_SPECS[key].desc,
+		]);
 
 		for (const [key, label, desc] of toggles) {
 			const row = contentEl.createDiv({ cls: "dsv-skilledit-row" });

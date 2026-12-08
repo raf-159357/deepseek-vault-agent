@@ -411,6 +411,7 @@ async function runLoop(
 	const deadline = limitMin > 0 ? Date.now() + limitMin * 60_000 : Number.POSITIVE_INFINITY;
 
 	let reply = "";
+	let finishWarning = "";
 	let stopped: StopReason = "steps";
 	let used = 0;
 
@@ -426,12 +427,13 @@ async function runLoop(
 			stopped = "time";
 			break;
 		}
-		const res = await chatWithTools(settings, state.messages, tools, model);
+		const res = await chatWithTools(settings, state.messages, tools, model, { retry: false });
 		state.usage = addUsage(state.usage, res.usage);
 		used = round + 1;
 
 		if (!res.toolCalls.length) {
 			reply = res.content.trim();
+			if (res.finishReason !== "stop") finishWarning = F.line(`生成未确认完整结束（${res.finishReason}），回答可能截断。`, `The response may be incomplete (finish reason: ${res.finishReason}).`);
 			stopped = "done";
 			break;
 		}
@@ -458,6 +460,7 @@ async function runLoop(
 	if (stopped === "done" && reply) {
 		state.messages.push({ role: "assistant", content: reply });
 	}
+	if (finishWarning) reply += `${reply ? "\n\n" : ""}${finishWarning}`;
 	if (reply && state.pending.length) {
 		reply += `\n\n${F.line(
 			`（还有 ${state.pending.length} 个写操作待确认）`,

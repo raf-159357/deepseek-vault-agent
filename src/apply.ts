@@ -165,7 +165,11 @@ export async function writeResult(
 			throw new Error(F.selectionChanged());
 		}
 		const shot = await materializeShots(app, raw, ctx.file.path, tokens, mode);
-		editor.replaceRange(shot.content, ctx.from, ctx.to);
+		const latestView = app.workspace.getActiveViewOfType(MarkdownView);
+		if (!latestView || latestView.file?.path !== ctx.file.path || latestView.editor.getRange(ctx.from, ctx.to) !== ctx.selection) {
+			throw new Error(F.selectionChanged());
+		}
+		latestView.editor.replaceRange(shot.content, ctx.from, ctx.to);
 		return F.selDone(shot.content.length);
 	}
 
@@ -188,7 +192,11 @@ export async function writeResult(
 			.filter((line) => line !== null)
 			.join("\n");
 		const file = await app.vault.create(path, `${frontmatter}${shot.content}\n`);
-		await app.workspace.getLeaf(false).openFile(file);
+		try {
+			await app.workspace.getLeaf(false).openFile(file);
+		} catch {
+			new Notice("笔记已创建，但未能自动打开。请在文件列表中打开。", 8000);
+		}
 		return F.createdNote(file.basename);
 	}
 

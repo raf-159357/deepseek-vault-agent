@@ -1,6 +1,6 @@
 # DeepSeek Vault Agent
 
-> Local v1.0 development build: the source desk supports notes, text, PDF text, PPTX text, and extracted web pages, with six study outputs and a PPT chunk queue. Scanned pages and slide images need OCR; citations identify source passages but do not verify claims. Desktop and mobile end-to-end acceptance is still pending. Older pricing examples below are historical.
+> Local v1.0 development build: users can send a complete PPT/PPTX to the official DeepSeek API for text and figure parsing without cropping slides individually. The file may contain hidden material; parsing and generation may incur charges and results need review. Local text and chunk workflows are also available. Desktop and mobile end-to-end acceptance is still pending. Older pricing examples below are historical.
 
 **Say one sentence — it searches the web, reads the links, and writes the note.** A **mobile-first** AI agent for Obsidian on **iPhone and Android**, running on your own DeepSeek API key. It does run on desktop as well, but phones are what it was built for — that is the case it solves: no laptop at hand.
 

@@ -174,6 +174,10 @@ async function trash(app: App, path: string): Promise<void> {
 export interface ApplyOptions {
 	/** 图片归档策略，默认按目标笔记的 assets 分目录 */
 	attachmentMode?: AttachmentMode;
+	/** 每项执行前落盘执行中标记；回调失败时不开始该操作。 */
+	onBefore?: (op: PendingOp, index: number) => Promise<void>;
+	/** 每项成功后通知调用方持久化剩余队列；回调失败时停止后续操作。 */
+	onApplied?: (op: PendingOp, index: number) => Promise<void>;
 }
 
 export async function applyOps(app: App, ops: PendingOp[], options: ApplyOptions = {}): Promise<string[]> {
@@ -184,16 +188,23 @@ export async function applyOps(app: App, ops: PendingOp[], options: ApplyOptions
 	const mode = options.attachmentMode ?? "skill";
 	/** 同一张图被两篇笔记引用时只存一份，第二篇直接用同一个路径 */
 	const archivedShots = new Map<string, string>();
+	let appliedCount = 0;
+	const applied = async (op: PendingOp, description: string): Promise<void> => {
+		done.push(description);
+		await options.onApplied?.(op, appliedCount);
+		appliedCount += 1;
+	};
 	for (const op of ops) {
+		await options.onBefore?.(op, appliedCount);
 		if (op.kind === "folder") {
 			await ensureFolder(app, op.path);
-			done.push(`已新建文件夹「${op.path}」`);
+			await applied(op, `已新建文件夹「${op.path}」`);
 			continue;
 		}
 
 		if (op.kind === "delete") {
 			await trash(app, safePath(op.path));
-			done.push(`已移入回收站「${op.path}」`);
+			await applied(op, `已移入回收站「${op.path}」`);
 			continue;
 		}
 
@@ -205,7 +216,7 @@ export async function applyOps(app: App, ops: PendingOp[], options: ApplyOptions
 			await ensureFolder(app, parentOf(to));
 			if (app.vault.getAbstractFileByPath(to)) throw new Error(`「${to}」已经存在，换个名字。`);
 			await app.fileManager.renameFile(file, to);
-			done.push(`已移动「${from}」→「${to}」`);
+			await applied(op, `已移动「${from}」→「${to}」`);
 			continue;
 		}
 
@@ -228,7 +239,7 @@ export async function applyOps(app: App, ops: PendingOp[], options: ApplyOptions
 		if (!existing) {
 			await ensureFolder(app, parentOf(path));
 			await app.vault.create(path, body.endsWith("\n") ? body : `${body}\n`);
-			done.push(`已新建「${path}」${shotSuffix}`);
+			await applied(op, `已新建「${path}」${shotSuffix}`);
 			continue;
 		}
 
@@ -239,10 +250,10 @@ export async function applyOps(app: App, ops: PendingOp[], options: ApplyOptions
 				const head = data.replace(/\s+$/, "");
 				return `${head ? `${head}\n\n` : ""}${body.replace(/\s+$/, "")}\n`;
 			});
-			done.push(`已追加到「${path}」${shotSuffix}`);
+			await applied(op, `已追加到「${path}」${shotSuffix}`);
 		} else {
 			await app.vault.process(file, () => (body.endsWith("\n") ? body : `${body}\n`));
-			done.push(`已覆盖「${path}」${shotSuffix}`);
+			await applied(op, `已覆盖「${path}」${shotSuffix}`);
 		}
 	}
 	return done;

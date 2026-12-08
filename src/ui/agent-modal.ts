@@ -11,7 +11,7 @@ import { openCropSheet } from "../crop";
 import { FULL_RECT } from "../crop-math";
 import { prepareShot } from "../shot";
 import { releaseShots, updateStaged } from "../shot-save";
-import { clearPending, loadPending, savePending } from "../pending-store";
+import { claimPendingBatch, completePendingOperation, discardPendingStrict, loadPendingState, markPendingInFlight, pendingBatchActive, releasePendingBatch, resolvePendingUncertain, savePending } from "../pending-store";
 import { estimateCost, savedByCache, isEmptyUsage, type Usage } from "../usage";
 import { F, isEn, s } from "../i18n";
 import { AGENT_STEP_LIMIT, MAX_IMAGES } from "../types";
@@ -66,6 +66,8 @@ export class AgentModal extends Modal {
 	private recTimer: number | null = null;
 	private transcribing = false;
 	private pending: PendingOp[] = [];
+	private queueReady = false;
+	private queueBlocked = false;
 	private images: PickedImage[] = [];
 	private state: AgentState | null = null;
 	/** 下一句要顺手告诉模型的补充说明（上一批操作执行了 / 被丢弃了） */
@@ -137,7 +139,6 @@ export class AgentModal extends Modal {
 		});
 
 		this.autoGrow();
-		this.adoptSession();
 		this.syncHead();
 		this.syncModeBadge();
 		void this.restoreQueue();
@@ -179,6 +180,10 @@ export class AgentModal extends Modal {
 			b.addEventListener("click", () => this.selectSkill(sk.id));
 			this.pillEls.set(sk.id, b);
 		}
+		const notebook = scroller.createEl("button", { cls: "dsv-pill", text: isEn() ? "Studio" : "资料工作台" });
+		notebook.dataset.skill = "notebook";
+		notebook.setAttribute("title", isEn() ? "Open source workspace" : "打开资料工作台");
+		notebook.addEventListener("click", () => this.plugin.openNotebook());
 		// 右侧渐隐，暗示还能往右滑
 		const fade = strip.createDiv({ cls: "dsv-strip-fade" });
 		fade.setAttribute("aria-hidden", "true");
@@ -352,13 +357,76 @@ export class AgentModal extends Modal {
 
 	/** 上次没执行完的写操作：手机上 App 被系统杀掉也能接着用 */
 	private async restoreQueue(): Promise<void> {
-		if (this.pending.length) return;
-		const saved = await loadPending(this.app, this.plugin.manifest.id);
-		if (!saved.length || this.pending.length) return;
-		this.pending = saved;
-		// 接着上次的对话时，队列也要跟着回到这段对话里
-		if (this.state) this.state.pending = saved;
-		this.renderTurn(null, F.restored(saved.length), saved, "done");
+		this.queueReady = false;
+		try {
+			const id = this.plugin.manifest.id;
+			const saved = await loadPendingState(this.app, id);
+			if (pendingBatchActive(this.app, id)) {
+				this.queueBlocked = true;
+				this.renderBlockedQueue("另一窗口正在执行队列，请等待完成后刷新。", false, true);
+				return;
+			}
+			this.pending = saved.ops;
+			if (this.plugin.agentSession) this.plugin.agentSession.pending = saved.ops;
+			if (this.state) this.state.pending = saved.ops;
+			if (saved.inFlight) {
+				this.queueBlocked = true;
+				this.renderBlockedQueue("上次操作执行状态不明，可能已写入。请先检查目标笔记或文件，再决定如何处理；不会自动重试。", saved.ops.length > 0, false);
+				return;
+			}
+			this.queueBlocked = false;
+			if (!this.state) this.adoptSession();
+			if (saved.ops.length) this.renderTurn(null, F.restored(saved.ops.length), saved.ops, "done");
+		} catch (error) {
+			this.queueBlocked = true;
+			this.renderBlockedQueue(`无法读取待执行队列：${errorMessage(error)}。请检查目标和存档，避免重复执行。`, false, false);
+		} finally { this.queueReady = true; }
+	}
+
+	private renderBlockedQueue(reason: string, canResolveItem: boolean, active: boolean): void {
+		this.resultEl.empty();
+		this.resultEl.createDiv({ cls: "dsv-error", text: reason });
+		if (this.pending.length) this.resultEl.createEl("p", { text: `状态不明的首项：${describeOp(this.pending[0])}` });
+		const bar = this.resultEl.createDiv({ cls: "dsv-actions" });
+		const refresh = bar.createEl("button", { text: "重新检查队列" });
+		refresh.addEventListener("click", () => void this.restoreQueue());
+		if (active) return;
+		if (canResolveItem) {
+			const resolve = bar.createEl("button", { text: "已检查目标，丢弃状态不明的首项" });
+			resolve.addEventListener("click", () => void this.resolveUncertain());
+		}
+		const discard = bar.createEl("button", { text: "已检查目标，丢弃整个队列" });
+		discard.addEventListener("click", () => void this.discardBlocked());
+	}
+
+	private async resolveUncertain(): Promise<void> {
+		try {
+			const remaining = await resolvePendingUncertain(this.app, this.plugin.manifest.id);
+			this.pending = remaining;
+			if (this.state) this.state.pending = remaining;
+			if (this.plugin.agentSession) this.plugin.agentSession.pending = remaining;
+			await this.restoreQueue();
+			new Notice("已丢弃状态不明的首项；其余操作仍需确认。");
+		} catch (error) { new Notice(`处理失败：${errorMessage(error)}`); }
+	}
+
+	private async discardBlocked(): Promise<void> {
+		try {
+			await discardPendingStrict(this.app, this.plugin.manifest.id, true);
+			this.pending = [];
+			if (this.state) this.state.pending = [];
+			if (this.plugin.agentSession) this.plugin.agentSession.pending = [];
+			await this.restoreQueue();
+			new Notice("已丢弃整个待执行队列。");
+		} catch (error) { new Notice(`丢弃失败：${errorMessage(error)}`); }
+	}
+
+	private queueAvailable(): boolean {
+		if (!this.queueReady || this.queueBlocked || pendingBatchActive(this.app, this.plugin.manifest.id)) {
+			new Notice("队列仍在检查、执行中或需要先处理状态不明的操作。");
+			return false;
+		}
+		return true;
 	}
 
 	/** 关掉弹窗再打开，还是同一段对话 —— 用户不必把背景重讲一遍 */
@@ -383,17 +451,19 @@ export class AgentModal extends Modal {
 	}
 
 	private async discard(): Promise<void> {
+		if (!this.queueAvailable()) return;
 		const n = this.pending.length;
+		try { await discardPendingStrict(this.app, this.plugin.manifest.id); }
+		catch (error) { this.showError(`无法丢弃队列：${errorMessage(error)}`); await this.restoreQueue(); return; }
 		this.pending = [];
 		if (this.state) this.state.pending = [];
-		await clearPending(this.app, this.plugin.manifest.id);
 		this.appliedNote = n ? F.discardedForModel(n) : "";
 		this.renderTurn(null, F.discardedContinue(n), [], "done");
 		this.syncHead();
 	}
 
 	private async newChat(): Promise<void> {
-		if (this.busy) return;
+		if (this.busy || !this.queueAvailable()) return;
 		this.state = null;
 		this.plugin.agentSession = null;
 		this.appliedNote = "";
@@ -624,6 +694,7 @@ export class AgentModal extends Modal {
 	}
 
 	private async run(): Promise<void> {
+		if (!this.queueAvailable()) return;
 		if (this.busy) {
 			// 正在跑的时候用户又说了话：排进队列，这一轮结束自动发出去，不打断当前步骤
 			const queued = this.inputEl.value.trim();
@@ -732,7 +803,7 @@ export class AgentModal extends Modal {
 	}
 
 	private async runMore(): Promise<void> {
-		if (this.busy || !this.state) return;
+		if (this.busy || !this.state || !this.queueAvailable()) return;
 		const before = { ...this.state.usage };
 		this.setBusy(true);
 		try {
@@ -926,7 +997,11 @@ export class AgentModal extends Modal {
 	}
 
 	private async commit(btn: HTMLButtonElement): Promise<void> {
-		if (!this.pending.length) return;
+		if (this.busy || !this.pending.length || !this.queueAvailable()) return;
+		const id = this.plugin.manifest.id;
+		try { claimPendingBatch(this.app, id); }
+		catch (error) { this.showError(errorMessage(error)); await this.restoreQueue(); return; }
+		let claimed = true;
 		btn.disabled = true;
 		btn.setText(s("amCommitting"));
 		try {
@@ -941,6 +1016,19 @@ export class AgentModal extends Modal {
 			);
 			const done = await commitAgent(this.app, this.pending, {
 				attachmentMode: this.plugin.settings.attachmentMode,
+				onBefore: async () => {
+					await markPendingInFlight(this.app, id, this.pending);
+				},
+				onApplied: async () => {
+					const remaining = this.pending.slice(1);
+					try {
+						await completePendingOperation(this.app, id, remaining);
+					} catch (error) {
+						throw new Error(`已执行的操作无法更新队列存档，必须先检查目标并处理状态不明的操作：${errorMessage(error)}`);
+					}
+					this.pending = remaining;
+					if (this.state) this.state.pending = remaining;
+				},
 			});
 			releaseShots(tokens);
 			new Notice(done.length ? F.doneNotice(done[0]) : s("toastApplied"), 6000);
@@ -948,7 +1036,6 @@ export class AgentModal extends Modal {
 			// 执行完不清空对话：上文还在，下一句可以直接说「再把标题改一下」
 			if (this.state) this.state.pending = [];
 			this.appliedNote = F.appliedForModel(count);
-			await clearPending(this.app, this.plugin.manifest.id);
 			this.addStep({
 				tool: "commit",
 				label: F.appliedOps(done.length),
@@ -964,7 +1051,12 @@ export class AgentModal extends Modal {
 		} catch (err) {
 			btn.disabled = false;
 			btn.setText(s("amCommit"));
-			this.showError(errorMessage(err));
+			releasePendingBatch(this.app, id);
+			claimed = false;
+			await this.restoreQueue();
+			new Notice(`执行已停止：${errorMessage(err)}`, 8000);
+		} finally {
+			if (claimed) releasePendingBatch(this.app, id);
 		}
 	}
 }

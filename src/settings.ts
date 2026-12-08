@@ -343,7 +343,7 @@ export class VoiceNotesSettingTab extends PluginSettingTab {
 			.setDesc(
 				isEn()
 					? "Which function runs by default: study breakdown, exam review, paper breakdown, journal, or Nuwa distillation."
-					: "默认用哪个功能跑：学习拆解 / 期末复习 / 文献拆解 / 手帐打卡 / 女娲蒸馏。切换后立刻生效，下次打开还是它。"
+					: "默认用哪个功能跑：学习拆解 / 期末复习 / 文献拆解 / 手帐打卡 / 思维框架提取。切换后立刻生效，下次打开还是它。"
 			)
 			.addDropdown((dd) => {
 				for (const sk of SKILLS) {

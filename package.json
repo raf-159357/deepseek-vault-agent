@@ -1,15 +1,16 @@
 {
 	"name": "deepseek-vault-agent",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"description": "Obsidian plugin: voice-first note editing with DeepSeek",
 	"main": "main.js",
 	"private": true,
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
 		"build": "tsc --noEmit --skipLibCheck && node esbuild.config.mjs production",
-		"test": "node scripts/smoke.mjs && node scripts/api-test.mjs && node scripts/build-agent-test.mjs && node scripts/agent-test.mjs && node scripts/notebook-test.mjs && node scripts/job-manager-test.mjs",
+		"test": "node scripts/smoke.mjs && node scripts/api-test.mjs && node scripts/build-agent-test.mjs && node scripts/agent-test.mjs && node scripts/notebook-test.mjs && node scripts/notebook-tool-test.mjs && node scripts/job-manager-test.mjs && node scripts/pptx-synthesis-test.mjs && node scripts/pending-store-test.mjs && node scripts/pending-apply-test.mjs && node scripts/vision-ocr-test.mjs && node scripts/pdf-page-image-test.mjs && node scripts/whole-file-test.mjs && node scripts/whole-ocr-test.mjs && node scripts/whole-ppt-ui-test.mjs && node scripts/whole-ppt-integration-test.mjs && node scripts/build-wb-test.mjs",
 		"package": "node scripts/package.mjs",
-		"lint": "eslint src"
+		"lint": "eslint src",
+		"sync": "node scripts/sync-to-vault.mjs"
 	},
 	"devDependencies": {
 		"@types/node": "^20.14.0",

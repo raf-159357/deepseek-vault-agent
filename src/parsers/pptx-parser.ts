@@ -15,6 +15,61 @@ const MAX_EXPANDED_BYTES = 100 * 1024 * 1024;
 type Files = Record<string, Uint8Array>;
 interface Relationship { id: string; type: string; target: string; }
 
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, index) => {
+	let crc = index;
+	for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? (0xedb88320 ^ (crc >>> 1)) : (crc >>> 1);
+	return crc >>> 0;
+});
+
+function crc32(bytes: Uint8Array): number {
+	let crc = 0xffffffff;
+	for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+	return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Read central-directory CRCs in fflate's entry order, including ZIP64 archives. */
+function centralChecksums(data: Uint8Array): number[] {
+	const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+	const u16 = (at: number): number => {
+		if (at < 0 || at + 2 > data.length) throw new Error("Invalid PPTX ZIP metadata");
+		return view.getUint16(at, true);
+	};
+	const u32 = (at: number): number => {
+		if (at < 0 || at + 4 > data.length) throw new Error("Invalid PPTX ZIP metadata");
+		return view.getUint32(at, true);
+	};
+	const u64 = (at: number): number => {
+		const number = u32(at) + u32(at + 4) * 0x100000000;
+		if (!Number.isSafeInteger(number)) throw new Error("Invalid PPTX ZIP64 size");
+		return number;
+	};
+	let eocd = data.length - 22;
+	const min = Math.max(0, data.length - 65557);
+	while (eocd >= min && (u32(eocd) !== 0x06054b50 || eocd + 22 + u16(eocd + 20) !== data.length)) eocd--;
+	if (eocd < min) throw new Error("Invalid PPTX ZIP directory");
+	if (u16(eocd + 4) !== 0 || u16(eocd + 6) !== 0 || u16(eocd + 8) !== u16(eocd + 10)) throw new Error("Multi-disk PPTX ZIP is unsupported");
+	let count = u16(eocd + 8);
+	let offset = u32(eocd + 16);
+	if (eocd >= 20 && u32(eocd - 20) === 0x07064b50) {
+		if (u32(eocd - 16) !== 0 || u32(eocd - 4) !== 1) throw new Error("Multi-disk PPTX ZIP64 is unsupported");
+		const zip64 = u64(eocd - 12);
+		if (u32(zip64) !== 0x06064b50 || u32(zip64 + 16) !== 0 || u32(zip64 + 20) !== 0) throw new Error("Invalid PPTX ZIP64 directory");
+		count = u64(zip64 + 32);
+		if (u64(zip64 + 24) !== count) throw new Error("Invalid PPTX ZIP64 entry count");
+		offset = u64(zip64 + 48);
+	}
+	if (count > Math.floor(data.length / 46) || offset > eocd) throw new Error("Invalid PPTX ZIP directory bounds");
+	const checksums: number[] = [];
+	for (let i = 0; i < count; i++) {
+		if (offset + 46 > data.length || u32(offset) !== 0x02014b50) throw new Error("Invalid PPTX ZIP entry");
+		const next = offset + 46 + u16(offset + 28) + u16(offset + 30) + u16(offset + 32);
+		if (next > eocd) throw new Error("Invalid PPTX ZIP entry bounds");
+		checksums.push(u32(offset + 16));
+		offset = next;
+	}
+	return checksums;
+}
+
 function xml(files: Files, path: string): Document {
 	const data = files[path];
 	if (!data) throw new Error(`PPTX is missing ${path}`);
@@ -61,16 +116,31 @@ function paragraphs(doc: Document): string {
 export function parsePptx(input: ArrayBuffer | Uint8Array): PptxSlide[] {
 	const data = input instanceof Uint8Array ? input : new Uint8Array(input);
 	if (data.byteLength > MAX_ARCHIVE_BYTES) throw new Error("PPTX exceeds the 50 MB input limit");
+	const checksums = centralChecksums(data);
 	let expanded = 0;
+	let entryIndex = 0;
+	const selected = new Map<string, { size: number; crc: number }>();
 	const files = unzipSync(data, { filter: (entry) => {
+		const crc = checksums[entryIndex++];
+		if (crc === undefined) throw new Error("PPTX ZIP entry count mismatch");
 		const wanted = entry.name === "ppt/presentation.xml" || entry.name === "ppt/_rels/presentation.xml.rels" ||
 			/^ppt\/(slides|notesSlides)\/(?:_rels\/)?[^/]+\.(?:xml|rels)$/.test(entry.name) || /^ppt\/media\/[^/]+$/.test(entry.name);
 		if (!wanted) return false;
+		if (selected.has(entry.name)) throw new Error(`Duplicate PPTX entry: ${entry.name}`);
+		if (!Number.isSafeInteger(entry.size) || !Number.isSafeInteger(entry.originalSize) || entry.size < 0 || entry.originalSize < 0 || entry.size > MAX_ARCHIVE_BYTES) throw new Error(`Invalid PPTX entry size: ${entry.name}`);
+		if (entry.compression !== 0 && entry.compression !== 8) throw new Error(`Unsupported PPTX compression: ${entry.name}`);
+		if (entry.compression === 0 && entry.size !== entry.originalSize) throw new Error(`PPTX stored entry size mismatch: ${entry.name}`);
 		if (entry.originalSize > MAX_ENTRY_BYTES) throw new Error(`PPTX entry exceeds 16 MB: ${entry.name}`);
 		expanded += entry.originalSize;
 		if (expanded > MAX_EXPANDED_BYTES) throw new Error("PPTX expanded content exceeds 100 MB");
+		selected.set(entry.name, { size: entry.originalSize, crc });
 		return true;
 	} });
+	if (entryIndex !== checksums.length) throw new Error("PPTX ZIP entry count mismatch");
+	for (const [name, expected] of selected) {
+		const bytes = files[name];
+		if (!bytes || bytes.length !== expected.size || crc32(bytes) !== expected.crc) throw new Error(`PPTX entry is incomplete or corrupted: ${name}`);
+	}
 	const presentationPath = "ppt/presentation.xml";
 	const rels = relationships(files, presentationPath);
 	const slideIds = Array.from(xml(files, presentationPath).getElementsByTagNameNS(PRESENTATION, "sldId"));
