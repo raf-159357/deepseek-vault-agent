@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.2 — 2026-12-09
+
+### 修复（Android 悬浮球根治）
+
+- **彻底移除大肥鱼悬浮球 550ms 长按跳旧版语音窗口**：之前在 Android WebView 吞掉 `pointerup` 走 `click` 兜底时，未清除的 `longPress` 定时器仍会在 550ms 后把旧版 `VoiceModal` 盖出来。新版 `AgentModal` 底部工具坞已内置语音录音，现在点击大肥鱼 **100% 只打开新版 AI 指令**。
+- **修复原生 `click` 兜底与 `pointermove` 状态污染**：用 `activePointerId` 严格锁定拖动，去掉会误杀点击的 `Date.now() - downAt > 700` 时间窗，仅防拖完 450ms 内误触发。
+- **主入口顺序调整**：将 `sparkles`（新版 AI 指令）侧边栏图标排在旧版 `mic` 图标之前。
+
 ## 1.0.1 — 2026-12-09
 
 ### 修复

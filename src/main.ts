@@ -104,6 +104,10 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			}
 		});
 
+		this.addRibbonIcon("sparkles", s("ribbonAgent"), () => {
+			void this.openAgent({});
+		});
+
 		this.addRibbonIcon("mic", s("ribbonVoice"), () => {
 			void this.openVoice({});
 		});
@@ -143,10 +147,6 @@ export default class DeepSeekVoicePlugin extends Plugin {
 							? "Read every link in the current note, extract the key points, and write them up as a new note"
 							: "把当前笔记里出现的链接都读一遍，提炼要点，整理成一篇新的笔记",
 				}),
-		});
-
-		this.addRibbonIcon("sparkles", s("ribbonAgent"), () => {
-			void this.openAgent({});
 		});
 
 		// obsidian://vaultagent?vault=库名&mode=append&text=...&auto=1
@@ -251,8 +251,8 @@ export default class DeepSeekVoicePlugin extends Plugin {
 	}
 
 	/**
-	 * 手机上的悬浮按钮：点一下进 AI 指令，长按进语音笔记，可以拖着走。
-	 * 只在移动端且设置开启时出现。
+	 * 手机上的悬浮按钮：点一下直接进新版 AI 指令（内含语音按钮），按住可拖动位置。
+	 * 彻底移除 550ms 长按跳旧版语音弹窗的逻辑，避免安卓 WebView 吞 pointerup 或微长按误跳旧版。
 	 */
 	syncFab(): void {
 		const shouldShow = Platform.isMobile && this.settings.floatingButton;
@@ -266,6 +266,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 
 		const el = activeDocument.createElement("div");
 		el.addClass("dsv-fab");
+		el.setAttribute("role", "button");
 		el.setAttribute("aria-label", s("amTitle"));
 		// 图标：大肥鱼鲸鱼娘（原项目 1190fasheqi/dafeiyu-pet，MIT License，见 THIRD-PARTY-NOTICES.md）
 		// 已按 52px 圆钮裁成头肩构图并量化压缩，约 3.7 KB
@@ -291,32 +292,33 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		});
 		this.fabRing.setCssProps({ strokeDasharray: `${2 * Math.PI * RING_R}` });
 
-		let longPress: number | null = null;
-		let longFired = false;
 		/** 两条触发路径（pointerup / click）只允许真正开一次弹窗 */
 		let lastOpen = 0;
+		let lastDragAt = 0;
 		const openAgentOnce = () => {
 			const now = Date.now();
-			if (now - lastOpen < 700) return;
+			if (now - lastOpen < 650) return;
 			lastOpen = now;
+			el.addClass("is-tap");
+			window.setTimeout(() => el.removeClass("is-tap"), 320);
 			void this.openAgent({});
 		};
 
+		let activePointerId: number | null = null;
 		let dragging = false;
 		let startX = 0;
 		let startY = 0;
 		let startRight = 0;
 		let startBottom = 0;
-		/** 按下时刻与最大位移：判断「这是点击还是拖动」只看这两个，不看中间状态 */
-		let downAt = 0;
 		let maxMove = 0;
 		/** 手指按住（或正在拖）时把自动走动冻住：走动改的也是 right/bottom，会和拖动抢坐标 */
 		let frozen = false;
 
-		const clearLong = () => {
-			if (longPress !== null) {
-				window.clearTimeout(longPress);
-				longPress = null;
+		const releaseCapture = (pid: number) => {
+			try {
+				if (el.hasPointerCapture?.(pid)) el.releasePointerCapture(pid);
+			} catch {
+				/* 忽略不支持 releasePointerCapture 的 WebView */
 			}
 		};
 
@@ -338,10 +340,10 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		this.registerInterval(wanderTimer);
 
 		el.addEventListener("pointerdown", (evt: PointerEvent) => {
-			longFired = false;
+			if (activePointerId !== null) return;
+			activePointerId = evt.pointerId;
 			dragging = false;
 			frozen = true;
-			downAt = Date.now();
 			maxMove = 0;
 			startX = evt.clientX;
 			startY = evt.clientY;
@@ -349,7 +351,6 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			const rect = el.getBoundingClientRect();
 			startRight = Math.max(8, window.innerWidth - rect.right);
 			startBottom = Math.max(8, window.innerHeight - rect.bottom);
-			// 抓住指针：手指滑出圆钮甚至滑出屏幕也还在收 move/up，安卓上不会半路丢事件
 			try {
 				el.setPointerCapture(evt.pointerId);
 			} catch {
@@ -357,25 +358,19 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			}
 			el.addClass("is-pressed");
 			el.removeClass("is-walking");
-			longPress = window.setTimeout(() => {
-				longFired = true;
-				longPress = null;
-				void this.openVoice({ mode: "append" });
-			}, 550);
 		});
 
 		el.addEventListener("pointermove", (evt: PointerEvent) => {
+			if (activePointerId !== evt.pointerId) return;
 			const dx = startX - evt.clientX;
 			const dy = startY - evt.clientY;
 			maxMove = Math.max(maxMove, Math.hypot(dx, dy));
-			if (!dragging && maxMove > 18) {
+			if (!dragging && maxMove > 20) {
 				dragging = true;
-				clearLong();
 				el.addClass("is-dragging");
 			}
 			if (!dragging) return;
 			evt.preventDefault();
-			// 按屏幕实际尺寸夹住，别让它跑到屏幕外（原来写死 400/800，平板上拖不过去）
 			const maxRight = Math.max(8, window.innerWidth - el.offsetWidth - 8);
 			const maxBottom = Math.max(8, window.innerHeight - el.offsetHeight - 8);
 			const right = Math.max(8, Math.min(startRight + dx, maxRight));
@@ -383,23 +378,19 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			el.setCssProps({ right: `${Math.round(right)}px`, bottom: `${Math.round(bottom)}px` });
 		});
 
-		/** 结束一次触摸：位移 ≤ 24px 且不超过 420ms 一律算点击，哪怕中途被误判成拖动 */
-		const finish = (): void => {
-			clearLong();
+		/** 结束一次触摸：只要没有真正拖动（位移 < 24px），一律立刻打开新版 AI 指令 */
+		const finish = (evt: PointerEvent): void => {
+			if (activePointerId !== null && evt.pointerId !== activePointerId) return;
+			releaseCapture(evt.pointerId);
+			activePointerId = null;
 			frozen = false;
 			el.removeClass("is-pressed");
-			const quickTap = Date.now() - downAt < 420 && maxMove < 24;
+			const moved = maxMove >= 24;
 			if (dragging) {
 				dragging = false;
 				el.removeClass("is-dragging");
-				if (quickTap) {
-					// 误判：把位置写回设置值，别让它悄悄挪走
-					el.setCssProps({
-						right: `${this.settings.fabRight}px`,
-						bottom: `${this.settings.fabBottom}px`,
-					});
-				} else {
-					// 真拖动：落位并记住
+				if (moved) {
+					lastDragAt = Date.now();
 					const rect = el.getBoundingClientRect();
 					this.settings.fabRight = Math.max(8, Math.round(window.innerWidth - rect.right));
 					this.settings.fabBottom = Math.max(8, Math.round(window.innerHeight - rect.bottom));
@@ -408,36 +399,31 @@ export default class DeepSeekVoicePlugin extends Plugin {
 					void this.saveSettings();
 					return;
 				}
+				el.setCssProps({
+					right: `${this.settings.fabRight}px`,
+					bottom: `${this.settings.fabBottom}px`,
+				});
 			}
-			if (longFired) {
-				longFired = false;
-				return;
-			}
-			if (!quickTap) return;
-			el.addClass("is-tap");
-			window.setTimeout(() => el.removeClass("is-tap"), 320);
-			openAgentOnce();
+			if (!moved) openAgentOnce();
 		};
 
 		el.addEventListener("pointerup", finish);
-		el.addEventListener("pointercancel", () => {
-			clearLong();
-			longFired = false;
+		el.addEventListener("pointercancel", (evt: PointerEvent) => {
+			if (activePointerId !== null && evt.pointerId !== activePointerId) return;
+			releaseCapture(evt.pointerId);
+			const wasTap = !dragging && maxMove < 24;
+			activePointerId = null;
 			dragging = false;
 			frozen = false;
 			el.removeClass("is-pressed");
 			el.removeClass("is-dragging");
+			if (wasTap) openAgentOnce();
 		});
 
-		// 安卓 WebView 上 pointerup 有时会被吞掉（真机反馈：点大肥鱼没反应）。
-		// 原生 click 再兜一层：同样按「时间 + 位移」判，不依赖 dragging 标志。
+		// 原生 click 无条件兜底（不依赖 downAt）：只要不是刚拖完 450ms 内，必开新版 AI 指令
 		el.addEventListener("click", (evt: MouseEvent) => {
 			evt.stopPropagation();
-			if (longFired) return;
-			if (Date.now() - downAt > 700) return;
-			if (maxMove >= 24) return;
-			el.addClass("is-tap");
-			window.setTimeout(() => el.removeClass("is-tap"), 320);
+			if (Date.now() - lastDragAt < 450) return;
 			openAgentOnce();
 		});
 
@@ -505,12 +491,16 @@ export default class DeepSeekVoicePlugin extends Plugin {
 	}
 
 	async openAgent(options: AgentModalOptions): Promise<void> {
-		const ctx = await this.buildCtx();
-		const modal = new AgentModal(this.app, this, ctx, {
-			presetText: options.presetText,
-			autoRun: options.autoRun,
-		});
-		modal.open();
+		try {
+			const ctx = await this.buildCtx();
+			const modal = new AgentModal(this.app, this, ctx, {
+				presetText: options.presetText,
+				autoRun: options.autoRun,
+			});
+			modal.open();
+		} catch (err) {
+			new Notice(`AI 指令启动失败：${err instanceof Error ? err.message : String(err)}`, 8000);
+		}
 	}
 
 	private async buildCtx(): Promise<VoiceContext> {
