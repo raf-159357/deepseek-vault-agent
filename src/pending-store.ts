@@ -49,7 +49,8 @@ function parseOp(raw: unknown): PendingOp | null {
 		const content = asString(rec.content);
 		if (!path || !content) return null;
 		if (mode !== "create" && mode !== "append" && mode !== "overwrite") return null;
-		return { kind: "write", path, mode, content };
+		const images = Array.isArray(rec.images) ? rec.images.filter((value): value is string => typeof value === "string" && /^shot-\d+$/.test(value)) : undefined;
+		return { kind: "write", path, mode, content, images };
 	}
 	if (kind === "folder") {
 		return path ? { kind: "folder", path } : null;

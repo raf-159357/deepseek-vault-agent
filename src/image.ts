@@ -199,5 +199,7 @@ export async function cropImage(base: string, rect: CropRect, prev: PickedImage)
 		crop: safe,
 		// 重裁不换文件位置，路径得跟着走，正文里的引用才不会断
 		savedPath: prev.savedPath,
+		// 暂存池里的占位符也要跟着走，否则重裁一次就变成另一张图了
+		token: prev.token,
 	};
 }

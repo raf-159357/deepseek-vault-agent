@@ -1,4 +1,5 @@
 import type { SkillMine } from "./skills";
+import type { AttachmentMode } from "./shot-save";
 import { App, PluginSettingTab, Setting, Notice } from "obsidian";
 import type DeepSeekVoicePlugin from "./main";
 import { chatCompletion } from "./deepseek";
@@ -7,6 +8,7 @@ import { F, s, setLang, isEn } from "./i18n";
 import type { VoiceMode } from "./types";
 import { AGENT_STEP_LIMIT } from "./types";
 import { estimateCost, savedByCache } from "./usage";
+import { installEditorialSnippet } from "./snippet";
 
 export interface DeepSeekVoiceSettings {
 	apiKey: string;
@@ -41,9 +43,11 @@ export interface DeepSeekVoiceSettings {
 	fabBottom: number;
 	/** —— 0.6：累计用量，用来观察缓存命中率 —— */
 	cacheStats: CacheStats;
-	/** —— 0.7：拍照后框选，以及裁好的图是否落进笔记 —— */
+	/** —— 0.7：拍照后框选，以及裁好的图是否随笔记归档 —— */
 	cropShot: boolean;
 	shotToNote: boolean;
+	/** 1.0：图片归档位置。skill = {笔记目录}/assets/年-月/；obsidian = 跟库里的附件设置 */
+	attachmentMode: AttachmentMode;
 	/** —— 0.8：技能包。currentSkillId 记住上次选的，skillMine 只存用户自己写的那部分 —— */
 	currentSkillId: string;
 	skillMine: Record<string, SkillMine>;
@@ -90,6 +94,7 @@ export const DEFAULT_SETTINGS: DeepSeekVoiceSettings = {
 	cacheStats: { ...EMPTY_STATS },
 	cropShot: true,
 	shotToNote: true,
+	attachmentMode: "skill",
 	currentSkillId: "journal",
 	skillMine: {},
 };
@@ -101,6 +106,8 @@ export function normalizeSettings(data: Partial<DeepSeekVoiceSettings>): DeepSee
 	// 0.7 新增：老数据里没有这两项，默认都算开启
 	merged.cropShot = data.cropShot !== false;
 	merged.shotToNote = data.shotToNote !== false;
+	// 1.0 新增：图片归档位置，默认按笔记 assets 分目录
+	merged.attachmentMode = data.attachmentMode === "obsidian" ? "obsidian" : "skill";
 	// 0.8 新增：老数据没有技能字段，给一个默认技能
 	merged.agentTimeLimitMin = typeof data.agentTimeLimitMin === "number" ? data.agentTimeLimitMin : 0;
 	merged.autoResume = data.autoResume !== false;
@@ -294,6 +301,32 @@ export class VoiceNotesSettingTab extends PluginSettingTab {
 				})
 			);
 
+		new Setting(containerEl)
+			.setName(t("setAttachName"))
+			.setDesc(t("setAttachDesc"))
+			.addDropdown((dd) => {
+				dd.addOption("skill", t("setAttachSkill"));
+				dd.addOption("obsidian", t("setAttachObsidian"));
+				dd.setValue(this.plugin.settings.attachmentMode).onChange(async (value) => {
+					this.plugin.settings.attachmentMode = value === "obsidian" ? "obsidian" : "skill";
+					await this.plugin.saveSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName(t("setSnippetName"))
+			.setDesc(t("setSnippetDesc"))
+			.addButton((btn) =>
+				btn.setButtonText(t("setSnippetBtn")).onClick(async () => {
+					try {
+						const path = await installEditorialSnippet(this.app);
+						new Notice(F.snippetDone(path), 8000);
+					} catch (err) {
+						new Notice(F.snippetFail(errorText(err)), 8000);
+					}
+				})
+			);
+
 		new Setting(containerEl).setName(t("setModeHead")).setDesc(t("setModeDesc")).addDropdown((dd) => {
 			dd.addOption("append", t("setModeAppend"));
 			dd.addOption("replace-note", t("setModeRewrite"));
@@ -309,8 +342,8 @@ export class VoiceNotesSettingTab extends PluginSettingTab {
 			.setName(isEn() ? "Function" : "功能")
 			.setDesc(
 				isEn()
-					? "Which function runs by default: study breakdown, paper breakdown, or journal."
-					: "默认用哪个功能跑：学习拆解 / 文献拆解 / 手帐打卡。切换后立刻生效，下次打开还是它。"
+					? "Which function runs by default: study breakdown, exam review, paper breakdown, journal, or Nuwa distillation."
+					: "默认用哪个功能跑：学习拆解 / 期末复习 / 文献拆解 / 手帐打卡 / 女娲蒸馏。切换后立刻生效，下次打开还是它。"
 			)
 			.addDropdown((dd) => {
 				for (const sk of SKILLS) {

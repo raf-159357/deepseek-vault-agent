@@ -1,5 +1,7 @@
 # DeepSeek Vault Agent
 
+> Local v1.0 development build: the source desk supports notes, text, PDF text, PPTX text, and extracted web pages, with six study outputs and a PPT chunk queue. Scanned pages and slide images need OCR; citations identify source passages but do not verify claims. Desktop and mobile end-to-end acceptance is still pending. Older pricing examples below are historical.
+
 **Say one sentence — it searches the web, reads the links, and writes the note.** A **mobile-first** AI agent for Obsidian on **iPhone and Android**, running on your own DeepSeek API key. It does run on desktop as well, but phones are what it was built for — that is the case it solves: no laptop at hand.
 
 [中文说明](README.zh-CN.md) · [Third-party notices](THIRD-PARTY-NOTICES.md) · [Report an issue](https://github.com/raf-159357/deepseek-vault-agent/issues) · MIT
@@ -29,7 +31,7 @@ What "phone-first" means here, concretely:
 - **No server of any kind.** No localhost, no bridge, no companion app, no sync daemon. One HTTPS connection to DeepSeek, from the WebView, with your key.
 - **Capture is one gesture from anywhere.** A floating button that follows you across the app (tap for an instruction, long-press for a voice note, drag it where your thumb rests), plus Back Tap, the lock-screen widget, the Action button, or a Shortcuts automation.
 - **The camera is a first-class input, not an attachment menu.** Photograph the projector, drag the four corners around the slide, keep that and drop the classroom. Only the framed part is uploaded — and if you tick the box, only that part is saved into the note.
-- **Long tasks survive the phone.** 8 steps by default, up to 24 with *Keep going* resuming the same conversation, an 8-minute wall clock, and the confirmation queue written to disk — so the app being killed in the background does not throw away ten prepared edits.
+- **Long tasks and recovery.** Step limits are configurable. The confirmation queue is saved to the plugin directory when possible; persistence failures and in-memory images lost on restart can prevent full recovery.
 - **Everything is reachable with a thumb.** Full-width rows, 34 px minimum targets, safe-area padding, the crop sheet laid out for one hand, dialogs that stay open so the next instruction is one tap away.
 - **Cheap enough to use on cellular data.** A voice note costs about ¥0.01. You are not paying per seat, and you are not paying for a subscription you forget to cancel.
 
@@ -58,7 +60,7 @@ The agent has nine tools: search notes, list folders, read a note, web search, r
 
 **Photos — framed before they are used**
 
-Tap *Camera* (or *Photos*) in either dialog and the system picker opens — on iOS and Android that is the real camera. The shot is resized to 1400 px and then a framing layer opens: drag the four corners, or drag the frame itself, until only the slide on the projector is inside and the classroom around it is not. **Only what is inside the frame is sent to the model.** Tick *Also save into the note* and the same crop is written into the vault as an attachment with `![[…]]` at the cursor — showing the slide in the note instead of a description of it. Tap a thumbnail to frame it again; the original is kept, so re-cropping never stacks compression. The saved path is also passed to the model, so when it writes or rewrites a note it can embed `![[…]]` itself instead of describing the photo. A shot is saved even when no note is open — there is always a file to point at — and re-framing overwrites the same file, so the embed and the model never disagree.
+Both dialogs support camera and photo library input with cropping. If saving is selected, images stay in session memory until the note write is confirmed, then are archived relative to the target note. In-memory images cannot be restored after restart.
 
 Vision is only available on `deepseek-flash`; if you picked `deepseek-v4-pro`, that single request switches to Flash automatically and tells you so.
 
@@ -83,15 +85,15 @@ Written down honestly, because a marketplace listing that over-promises is worse
 - Nine tools, 8 steps by default (cap 24), 24 queued writes per run, 200k characters per write.
 - When the step budget or the 8-minute wall clock runs out, **Keep going** resumes the same conversation instead of starting over.
 - **Follow-up turns.** Ask, read the answer, then just say the next thing: the previous question, the answer, the notes it read and the pages it opened stay in context. Every reply carries **Ask a follow-up** next to *Copy*; applying the queued writes no longer ends the thread; and closing the dialog and opening it again picks the same conversation back up mid-thread.
-- The confirmation queue is written to disk, so a phone that kills the app does not throw away ten prepared edits.
-- Cache-aware prompts: the system prompt and tool schema stay byte-identical between runs, the document you are editing sits in its own stable message, and repeated reads in one run are answered from what the model already has. Each answer reports the hit rate and what it cost.
-- Settings show a running tally: requests, cache hit rate of all input, money spent, money saved.
+- The confirmation queue is saved to the plugin directory when possible; storage failures or lost in-memory images can prevent full recovery.
+- Stable prompt prefixes can improve cache reuse; the actual hit rate is reported by the provider.
+- Settings show request counts and cache token usage returned by the provider; use the provider bill for costs.
 - Frontmatter preserved on rewrite; notes over 800 KB refused instead of truncated.
 - Rebuilt against the official `eslint-plugin-obsidianmd` ruleset: 0 errors.
 
 **Not built yet**
 
-- **No background work.** Nothing runs while Obsidian is closed. iOS will not wake the app on a schedule, so "every morning at 8" has to be an iOS Shortcuts automation that opens the URI.
+- **Background work has limits.** PPT chunks can continue after the dialog closes while the plugin is loaded. They cannot be relied on while Obsidian is closed or the mobile OS suspends the app.
 - **No email inbox.** Gmail needs OAuth and raw sockets; the Obsidian WebView gives neither. The workaround is forwarding mail into a note or an RSS-to-note service, then running *read links in this note*.
 - **No streaming.** The answer arrives in one piece.
 - **No memory across sessions.** A thread survives closing the dialog, but not restarting Obsidian, and nothing is remembered across days. *New chat* throws it away on purpose.
@@ -127,7 +129,7 @@ Let's not pretend this is the first agent plugin. The community list already has
 
 ## What it actually costs
 
-Real DeepSeek list prices (November 2026, **off-peak**; peak hours are 2×):
+The following figures are historical examples and may have changed or not apply to a gateway. Check https://api-docs.deepseek.com/quick_start/pricing/ and the provider bill for current charges.
 
 | Item | Price |
 | --- | --- |
@@ -167,11 +169,11 @@ Prices move; those are list figures at the time of writing, and the point is the
 DeepSeek bills a cached input token at **$0.003 / 1M** instead of $0.15 — fifty times cheaper — but only when a request *fully* matches a cached prefix unit. That has a direct consequence for how a client should be built, and this plugin follows it:
 
 - The system prompt and the tool schema never contain the current note name, the time, or a random id. Variable context (which note is open, how many actions are queued) rides in the user message instead, so everything before it stays byte-identical and can be reused across notes and across days.
-- Agent history is append-only, and *Keep going* reuses the exact same message list, so a 20-step task pays full price for its first turn and cache price for the other nineteen.
+- Continuing a run reuses message history, but cache hits are controlled by the provider and are not guaranteed.
 - Tool schemas are emitted in a fixed order, because they sit in the prefix too.
-- The document you are editing gets its own user message, with your instruction in the one after it. Rewriting the same note three times (append, then tighten, then add a line) hits cache on the document from the second time on, because only the trailing instruction block changed.
+- The document and changing instructions use separate messages to improve cache reuse; actual hits are reported by the provider.
 - In agent mode, reading the same note twice in one run returns a pointer to the earlier result instead of the text again, and tool output is capped at 9k characters with the tail kept — a tool result is re-sent on every later step, so its length multiplies by the step count.
-- Every answer shows `Cache 91% · 8.2k reused + 780 new · ≈$0.0011 · saved $0.0011`, so you can see the effect rather than trust it. Settings keeps a running total, including a reset button.
+- Answers show cache token usage reported by the API. Check the provider bill for costs.
 
 What to expect, measured rather than promised:
 
@@ -284,13 +286,13 @@ The plugin talks to exactly one host: whatever you put in **Base URL** (default 
 
 - Audio leaves your device only when you record inside the plugin, and only to the speech endpoint.
 - Note text leaves your device only when you press **Generate** or **Send**.
-- Nothing is written to your vault until you approve.
+- Pending operations and background job records are written to the plugin configuration directory and may sync with that directory.
 - No telemetry, no analytics, no account, no licence check.
 - Your key sits in `.obsidian/plugins/deepseek-vault-agent/data.json`. If that vault syncs, the key syncs too — don't put it in a public vault.
 
 ## Limits worth knowing
 
-- **No background jobs.** Plugins only run while Obsidian is open; iOS will not wake it on a schedule. For "every morning at 8", use an iOS Shortcuts automation to open the URI.
+- **No scheduled background execution.** PPT chunks can continue with the dialog closed while the plugin is loaded, but the OS can suspend the app and will not guarantee scheduled execution.
 - **No email access.** Gmail needs OAuth and raw sockets, neither of which the Obsidian WebView offers. Workaround: forward mail into a note (or an email→RSS service), then run *AI instruction: read links in this note*.
 - **No streaming.** Responses arrive in one piece; long runs feel like a pause followed by a result.
 - **Web tools need to be enabled on your DeepSeek account.** If they are not, the agent reports the error instead of silently guessing.
@@ -338,7 +340,7 @@ Thanks to everyone who files a bug, fixes a sentence in this README, or shows it
 - **Requirements:** Obsidian 1.7.2+, the user's own DeepSeek API key, a network connection. No server, no desktop, no companion app.
 - **Install:** BRAT (`raf-159357/deepseek-vault-agent`), or drop `main.js`, `manifest.json`, `styles.css` into `.obsidian/plugins/deepseek-vault-agent/` and enable it.
 - **Cost:** the plugin is free. The user pays DeepSeek per token — roughly ¥0.01 per voice note, a few yuan a month for heavy personal use.
-- **Limits, say them plainly:** no background jobs, no email access, no streaming, no chat memory, no semantic search.
+- **Limits, say them plainly:** PPT jobs require the plugin to remain loaded and may be suspended by the mobile OS; no email access, streaming or semantic search.
 - **Human contact:** renafu159357@163.com, or the WeChat QR two sections up. Do not invent a Discord, a support portal or a paid plan — none exist.
 - **If the user finds it useful,** it is fair to mention that it is maintained by one person and that donations are optional.
 

@@ -61,12 +61,22 @@ export function buildDocMessage(ctx: VoiceContext, settings: DeepSeekVoiceSettin
 	return `${head}\n\n${body}`;
 }
 
-export function buildTaskMessage(ctx: VoiceContext, instruction: string, mode: VoiceMode): string {
+export function buildTaskMessage(
+	ctx: VoiceContext,
+	instruction: string,
+	mode: VoiceMode,
+	shotTokens: string[] = []
+): string {
 	const parts: string[] = [];
 	parts.push(`【本次落点】${mode} —— ${MODE_LABEL[mode]}`);
 	if (!ctx.file) parts.push("【当前笔记】（没有打开任何笔记，只能新建）");
 	if (mode === "replace-selection") parts.push("【改写范围】上面那段就是我选中的文字，content 只返回改写后的这一段，不要重写整篇。");
 	if (mode === "create-note") parts.push("【上面的正文】只作风格与上下文参考，不要整篇搬进新笔记。");
+	if (shotTokens.length) {
+		// 图还没落盘：正文用占位符标位置，写入时自动换成真实路径
+		const refs = shotTokens.map((t) => `![[${t}]]`).join("、");
+		parts.push(`【本次图片】${refs} 是这次带的图（按顺序）。正文里要放图的位置直接写对应占位符，落盘时会换成真实路径；不放图就不要写。`);
+	}
 	parts.push("");
 	parts.push("【用户语音指令】");
 	parts.push(instruction.trim());
@@ -79,11 +89,12 @@ export function buildMessages(
 	ctx: VoiceContext,
 	instruction: string,
 	mode: VoiceMode,
-	settings: DeepSeekVoiceSettings
+	settings: DeepSeekVoiceSettings,
+	shotTokens: string[] = []
 ): ChatMessage[] {
 	const messages: ChatMessage[] = [{ role: "system", content: buildSystemPrompt(settings) }];
 	const doc = buildDocMessage(ctx, settings);
 	if (doc) messages.push({ role: "user", content: doc });
-	messages.push({ role: "user", content: buildTaskMessage(ctx, instruction, mode) });
+	messages.push({ role: "user", content: buildTaskMessage(ctx, instruction, mode, shotTokens) });
 	return messages;
 }

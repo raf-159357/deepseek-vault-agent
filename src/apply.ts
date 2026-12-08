@@ -3,6 +3,7 @@ import type DeepSeekVoicePlugin from "./main";
 import type { VoiceContext, VoiceMode, VoiceResult } from "./types";
 import { asRecord } from "./json";
 import { F, s } from "./i18n";
+import { materializeShots, type AttachmentMode } from "./shot-save";
 
 const VALID_MODES: VoiceMode[] = ["append", "replace-selection", "replace-note", "create-note"];
 
@@ -130,10 +131,27 @@ async function uniquePath(app: App, basePath: string): Promise<string> {
 /**
  * 把模型结果写进库里。返回一句给用户看的结果说明。
  * 写入用 vault.process，尽量降低与其他插件/同步冲突的概率。
+ *
+ * 这次带的图要在「写入这一刻」才归档：目标笔记是谁，图就进谁的 assets。
+ * 所以正文里的 ![[shot-N]] 也是在这里被换成真实路径的。
  */
-export async function writeResult(plugin: DeepSeekVoicePlugin, ctx: VoiceContext, res: VoiceResult): Promise<string> {
+export interface WriteOptions {
+	/** 暂存池里的图片占位符（shot-N） */
+	shotTokens?: string[];
+	/** 图片归档策略 */
+	attachmentMode?: AttachmentMode;
+}
+
+export async function writeResult(
+	plugin: DeepSeekVoicePlugin,
+	ctx: VoiceContext,
+	res: VoiceResult,
+	options: WriteOptions = {}
+): Promise<string> {
 	const app = plugin.app;
-	const content = res.content.replace(/\s+$/, "");
+	const raw = res.content.replace(/\s+$/, "");
+	const tokens = options.shotTokens ?? [];
+	const mode = options.attachmentMode ?? "skill";
 
 	if (res.action === "replace-selection") {
 		const view = app.workspace.getActiveViewOfType(MarkdownView);
@@ -146,16 +164,19 @@ export async function writeResult(plugin: DeepSeekVoicePlugin, ctx: VoiceContext
 		if (current !== ctx.selection) {
 			throw new Error(F.selectionChanged());
 		}
-		editor.replaceRange(content, ctx.from, ctx.to);
-		return F.selDone(content.length);
+		const shot = await materializeShots(app, raw, ctx.file.path, tokens, mode);
+		editor.replaceRange(shot.content, ctx.from, ctx.to);
+		return F.selDone(shot.content.length);
 	}
 
 	if (res.action === "create-note") {
 		const folder = plugin.settings.newNoteFolder.trim();
 		if (folder) await ensureFolder(app, folder);
-		const name = sanitizeTitle(res.title || content.split("\n")[0] || `语音笔记 ${timestamp()}`);
+		const name = sanitizeTitle(res.title || raw.split("\n")[0] || `语音笔记 ${timestamp()}`);
 		const basePath = normalizePath(folder ? `${folder}/${name}.md` : `${name}.md`);
 		const path = await uniquePath(app, basePath);
+		// 新建笔记：图跟着新笔记走，当前打开的老笔记一个字节都不碰
+		const shot = await materializeShots(app, raw, path, tokens, mode);
 		const frontmatter = [
 			"---",
 			`created: ${isoTimestamp()}`,
@@ -166,13 +187,17 @@ export async function writeResult(plugin: DeepSeekVoicePlugin, ctx: VoiceContext
 		]
 			.filter((line) => line !== null)
 			.join("\n");
-		const file = await app.vault.create(path, `${frontmatter}${content}\n`);
+		const file = await app.vault.create(path, `${frontmatter}${shot.content}\n`);
 		await app.workspace.getLeaf(false).openFile(file);
 		return F.createdNote(file.basename);
 	}
 
 	const file = ctx.file;
 	if (!file) throw new Error(s("errNoNote"));
+
+	// 追加 / 改写：图归档到这篇笔记的 assets 下
+	const shot = await materializeShots(app, raw, file.path, tokens, mode);
+	const content = shot.content;
 
 	if (res.action === "append") {
 		await app.vault.process(file, (data) => {

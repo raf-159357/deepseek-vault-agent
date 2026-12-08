@@ -6,6 +6,13 @@
  * - 只用一条 1px 细线、一档灰底、一个强调色，靠间距和字号层级来分层次。
  */
 
+.dsv-modal,
+.dsv-modal *,
+.dsv-modal *::before,
+.dsv-modal *::after {
+	box-sizing: border-box;
+}
+
 .dsv-modal {
 	--dsv-radius: 12px;
 	--dsv-radius-s: 8px;
@@ -50,12 +57,13 @@
 /* 抬头右侧的「新对话」+ 下面那行「第几轮」提示 */
 .dsv-head-top {
 	display: flex;
-	align-items: baseline;
+	align-items: center;
 	justify-content: space-between;
 	gap: 10px;
 }
 
 .dsv-newchat {
+	position: relative;
 	flex: 0 0 auto;
 	min-height: 0;
 	padding: 2px 8px;
@@ -66,6 +74,14 @@
 	font-size: 0.76em;
 	box-shadow: none;
 	cursor: pointer;
+	touch-action: manipulation;
+}
+
+/* 视觉很小，热区补到 40px 以上，手机上不用瞄准 */
+.dsv-newchat::after {
+	content: "";
+	position: absolute;
+	inset: -11px -8px;
 }
 
 .dsv-newchat:hover {
@@ -95,21 +111,25 @@
 }
 
 .dsv-chip {
-	padding: 5px 12px;
-	border-radius: 999px;
-	border: 1px solid var(--dsv-line, var(--background-modifier-border));
-	background: transparent;
+	padding: 4px 10px;
+	border-radius: 8px;
+	border: 1px solid transparent;
+	background: var(--background-secondary);
 	color: var(--text-muted);
-	font-size: 0.83em;
+	font-size: 0.78em;
 	line-height: 1.5;
 	box-shadow: none;
 	cursor: pointer;
-	transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+	transition: background-color 120ms ease, color 120ms ease;
 }
 
 .dsv-chip:hover {
 	background: var(--background-modifier-hover);
 	color: var(--text-normal);
+}
+
+.dsv-chips.is-hidden {
+	display: none;
 }
 
 .dsv-chip.is-active {
@@ -258,9 +278,16 @@
 }
 
 .dsv-rechint {
+	display: none;
+	padding: 2px 2px 0;
 	font-size: 0.73em;
 	color: var(--text-faint);
 	line-height: 1.55;
+}
+
+/* 只有录音中 / 出错 / 刚转写时才露一行，平时不占地方 */
+.dsv-rechint.is-on {
+	display: block;
 }
 
 /* —— 结果区 —— */
@@ -977,49 +1004,282 @@
 	min-height: 34px;
 }
 
-/* 功能条：学 / 文 / 帐 / 其他，颜色跟着技能走 */
-.dsv-fnbar {
+/* ——————————————— 1.0 视觉系统：静谧编辑室（Editorial Craft） ———————————————
+   颜色 100% 锚定 Obsidian 主题变量；技能语义色只作低饱和墨色点缀，
+   深浅主题共用一套。所有可点元素都补了 touch-action: manipulation，
+   视觉高度小的地方用 ::after 把热区补到 44px（安卓上不用瞄准）。
+   ------------------------------------------------------------------------- */
+
+/* —— 抬头：标题 + 当前模式徽章 + 后台状态灯 + 新对话 —— */
+.dsv-titlewrap {
 	display: flex;
+	align-items: center;
 	gap: 8px;
-	flex-wrap: wrap;
-	margin: 10px 0 6px;
+	min-width: 0;
+	flex: 1 1 auto;
 }
 
-.dsv-fn {
-	--fn: #6f6a62;
-	border: 1.5px solid var(--fn);
-	background: transparent;
-	color: var(--fn);
+.dsv-modebadge {
+	--sk: var(--text-muted);
+	--sk-soft: var(--background-secondary);
+	--sk-line: var(--background-modifier-border);
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	padding: 1px 8px;
 	border-radius: 999px;
-	padding: 5px 12px;
-	font-size: 13px;
-	line-height: 1.2;
-	cursor: pointer;
-	opacity: 0.75;
-	transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+	font-size: 0.72em;
+	line-height: 1.7;
+	color: var(--sk);
+	background: var(--sk-soft);
+	border: 1px solid var(--sk-line);
+	white-space: nowrap;
 }
 
-.dsv-fn.is-on {
-	background: var(--fn);
-	color: #fff;
+.dsv-head-tools {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 0 0 auto;
+}
+
+/* 后台状态灯：空闲是个安静的灰点，跑起来脉冲，点开弹窗就能看见在干活 */
+.dsv-status {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--text-faint);
+	opacity: 0.5;
+	flex: 0 0 auto;
+}
+
+.dsv-status.is-running {
+	background: var(--interactive-accent);
 	opacity: 1;
-	font-weight: 600;
+	animation: dsv-pulse 1.4s ease-in-out infinite;
 }
 
-.dsv-file-input {
+
+/* —— 技能语义色：浅色 / 深色两套墨色表（标准 rgba，兼容老 Android WebView） ——
+   胶囊与模式徽章都靠 data-skill 取色，代码里不再写内联色值。 */
+.dsv-modal [data-skill="study"] {
+	--sk: #9a6324;
+	--sk-soft: rgba(154, 99, 36, 0.1);
+	--sk-line: rgba(154, 99, 36, 0.32);
+}
+.dsv-modal [data-skill="exam"] {
+	--sk: #a83b32;
+	--sk-soft: rgba(168, 59, 50, 0.1);
+	--sk-line: rgba(168, 59, 50, 0.32);
+}
+.dsv-modal [data-skill="paper"] {
+	--sk: #3b5b8a;
+	--sk-soft: rgba(59, 91, 138, 0.1);
+	--sk-line: rgba(59, 91, 138, 0.32);
+}
+.dsv-modal [data-skill="journal"] {
+	--sk: #486b53;
+	--sk-soft: rgba(72, 107, 83, 0.1);
+	--sk-line: rgba(72, 107, 83, 0.32);
+}
+.dsv-modal [data-skill="nuwa"] {
+	--sk: #6e4b7e;
+	--sk-soft: rgba(110, 75, 126, 0.1);
+	--sk-line: rgba(110, 75, 126, 0.32);
+}
+.dsv-modal [data-skill="notebook"] {
+	--sk: #2e6f78;
+	--sk-soft: rgba(46, 111, 120, 0.1);
+	--sk-line: rgba(46, 111, 120, 0.32);
+}
+.dsv-modal [data-skill="free"] {
+	--sk: #6b665e;
+	--sk-soft: rgba(107, 102, 94, 0.1);
+	--sk-line: rgba(107, 102, 94, 0.3);
+}
+
+/* 深色主题：同样的墨色抬亮，避免在 #262626 上发闷 */
+.theme-dark .dsv-modal [data-skill="study"] {
+	--sk: #e0a960;
+	--sk-soft: rgba(224, 169, 96, 0.15);
+	--sk-line: rgba(224, 169, 96, 0.4);
+}
+.theme-dark .dsv-modal [data-skill="exam"] {
+	--sk: #ea7c73;
+	--sk-soft: rgba(234, 124, 115, 0.15);
+	--sk-line: rgba(234, 124, 115, 0.42);
+}
+.theme-dark .dsv-modal [data-skill="paper"] {
+	--sk: #7fa8e0;
+	--sk-soft: rgba(127, 168, 224, 0.15);
+	--sk-line: rgba(127, 168, 224, 0.4);
+}
+.theme-dark .dsv-modal [data-skill="journal"] {
+	--sk: #7eb991;
+	--sk-soft: rgba(126, 185, 145, 0.15);
+	--sk-line: rgba(126, 185, 145, 0.4);
+}
+.theme-dark .dsv-modal [data-skill="nuwa"] {
+	--sk: #ba94ce;
+	--sk-soft: rgba(186, 148, 206, 0.15);
+	--sk-line: rgba(186, 148, 206, 0.4);
+}
+.theme-dark .dsv-modal [data-skill="notebook"] {
+	--sk: #68bec9;
+	--sk-soft: rgba(104, 190, 201, 0.15);
+	--sk-line: rgba(104, 190, 201, 0.4);
+}
+.theme-dark .dsv-modal [data-skill="free"] {
+	--sk: #aba49a;
+	--sk-soft: rgba(171, 164, 154, 0.14);
+	--sk-line: rgba(171, 164, 154, 0.36);
+}
+
+/* —— 技能胶囊条：定高 38px、横向可滑、点选只切类名（不重建 DOM） —— */
+.dsv-strip {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 38px;
+	margin-top: 8px;
+}
+
+.dsv-strip-scroll {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+	-webkit-overflow-scrolling: touch;
+	scroll-snap-type: x proximity;
+	padding-right: 16px;
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.dsv-strip-scroll::-webkit-scrollbar {
 	display: none;
 }
 
+/* 内容在右边缘自己渐隐：否则被裁的胶囊会留下一个硬切口 */
+.dsv-strip-scroll {
+	-webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+	mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+}
+
+/* 右侧渐隐：不是装饰，是提示「还能往右滑」 */
+.dsv-strip-fade {
+	position: absolute;
+	right: 34px;
+	top: 0;
+	bottom: 0;
+	width: 20px;
+	pointer-events: none;
+	background: linear-gradient(to right, transparent, var(--background-primary));
+}
+
+.dsv-pill {
+	--sk: var(--text-muted);
+	--sk-soft: var(--background-secondary);
+	--sk-line: var(--background-modifier-border);
+	position: relative;
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	height: 28px;
+	padding: 0 11px;
+	border-radius: 999px;
+	border: 1px solid var(--background-modifier-border);
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 12.5px;
+	line-height: 1;
+	white-space: nowrap;
+	box-shadow: none;
+	cursor: pointer;
+	scroll-snap-align: start;
+	touch-action: manipulation;
+	transition: color 120ms ease, border-color 120ms ease, background-color 120ms ease;
+}
+
+/* 视觉 28px、热区 44px：手指不用瞄准 */
+.dsv-pill::after {
+	content: "";
+	position: absolute;
+	inset: -8px -2px;
+}
+
+.dsv-pill:hover {
+	color: var(--text-normal);
+	border-color: var(--background-modifier-border-hover);
+}
+
+.dsv-pill.is-on {
+	color: var(--sk);
+	border-color: var(--sk-line);
+	background: var(--sk-soft);
+	font-weight: 600;
+}
+
+.dsv-pill-edit {
+	position: relative;
+	flex: 0 0 auto;
+	width: 28px;
+	height: 28px;
+	min-height: 28px;
+	padding: 0;
+	border-radius: 999px;
+	border: 1px dashed var(--background-modifier-border);
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 13px;
+	line-height: 1;
+	box-shadow: none;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.dsv-pill-edit::after {
+	content: "";
+	position: absolute;
+	inset: -8px;
+}
+
+.dsv-pill-edit:hover {
+	color: var(--text-normal);
+	border-color: var(--text-muted);
+}
+
+/* —— Source Deck：输入框正上方的资料托盘 —— */
+.dsv-deck {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+
+.dsv-deck.is-empty {
+	display: none;
+}
+
+/* 文本附件胶囊：和缩略图排在同一条托盘里 */
 .dsv-filechip {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	margin-top: 8px;
 	padding: 4px 10px;
 	border-radius: 999px;
-	background: rgba(149, 89, 5, 0.1);
-	color: #955905;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
 	font-size: 12px;
+}
+
+.dsv-filechip.is-empty {
+	display: none;
 }
 
 .dsv-filechip-x {
@@ -1030,6 +1290,275 @@
 	line-height: 1;
 	cursor: pointer;
 	padding: 0 2px;
+}
+
+/* 缩略图底部那条「待归档」：一眼看出图还没落进任何笔记 */
+.dsv-shot-tag {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	padding: 2px 0 3px;
+	font-size: 10px;
+	line-height: 1.2;
+	text-align: center;
+	color: #fff;
+	background: linear-gradient(to top, rgba(0, 0, 0, 0.62), transparent);
+	letter-spacing: 0.02em;
+	pointer-events: none;
+}
+
+/* —— 一体化工作卡：托盘 + 输入 + 工具坞在同一个容器里 —— */
+.dsv-composer {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px 6px;
+	border-radius: 14px;
+	border: 1px solid var(--dsv-line, var(--background-modifier-border));
+	background: var(--background-primary);
+	transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.dsv-composer:focus-within {
+	border-color: var(--dsv-accent-line, var(--interactive-accent));
+	box-shadow: 0 0 0 3px var(--dsv-accent-soft, rgba(var(--interactive-accent-rgb), 0.12));
+}
+
+/* 容器已经有外框了，里面的输入框不再自己画一层 */
+.dsv-composer .dsv-input {
+	appearance: none;
+	-webkit-appearance: none;
+	border: none;
+	border-radius: 0;
+	background-color: transparent;
+	background-image: none;
+	box-shadow: none;
+	color: inherit;
+	padding: 2px 2px 6px;
+	min-height: 76px;
+}
+
+.dsv-composer .dsv-input:focus,
+.dsv-composer .dsv-input:focus-visible {
+	border: none;
+	box-shadow: none;
+}
+
+.dsv-composer .dsv-deck {
+	padding: 2px 2px 0;
+}
+
+/* 一条细线把工具坞和正文分开 */
+.dsv-composer .dsv-dock {
+	margin-top: 2px;
+	padding: 6px 0 2px;
+	border-top: 1px solid var(--dsv-line, var(--background-modifier-border));
+}
+
+/* —— 底部单手工具坞 —— */
+.dsv-dock {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding-top: 2px;
+}
+
+.dsv-dock-btn {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-height: 34px;
+	padding: 4px 9px;
+	border: none;
+	border-radius: var(--dsv-radius-s);
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 0.8em;
+	box-shadow: none;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.dsv-dock-btn .svg-icon {
+	width: 15px;
+	height: 15px;
+}
+
+.dsv-dock-btn:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+
+.dsv-dock-btn:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.dsv-dock-btn.is-recording {
+	color: var(--text-error);
+}
+
+.dsv-dock-btn.is-recording .svg-icon {
+	color: var(--text-error);
+	animation: dsv-pulse 1.4s ease-in-out infinite;
+}
+
+.dsv-dock-label {
+	white-space: nowrap;
+}
+
+/* —— 回答区：原生 Markdown 富文本（标题/表格/Callout/Mermaid/双链都能点） —— */
+.dsv-reply.is-md {
+	white-space: normal;
+}
+
+.dsv-md {
+	font-size: 0.95em;
+	line-height: 1.72;
+}
+
+.dsv-md > :first-child {
+	margin-top: 0;
+}
+
+.dsv-md > :last-child {
+	margin-bottom: 0;
+}
+
+.dsv-md blockquote {
+	margin: 0.7em 0;
+	padding: 2px 0 2px 12px;
+	border-left: 2.5px solid var(--background-modifier-border);
+	color: var(--text-muted);
+}
+
+.dsv-md table {
+	width: 100%;
+	margin: 0.6em 0;
+	font-size: 0.92em;
+	border-collapse: collapse;
+}
+
+.dsv-md thead th {
+	border-bottom: 1.5px solid var(--background-modifier-border);
+}
+
+.dsv-md tbody td {
+	border-bottom: 1px solid var(--background-modifier-border-hover);
+}
+
+.dsv-md tbody tr:last-child td {
+	border-bottom: none;
+}
+
+.dsv-md td,
+.dsv-md th {
+	padding: 6px 8px;
+	font-variant-numeric: tabular-nums;
+}
+
+.dsv-md pre {
+	max-width: 100%;
+	overflow-x: auto;
+}
+
+.dsv-md .internal-link {
+	cursor: pointer;
+}
+
+.dsv-md-src {
+	margin: 0;
+	padding: 0;
+	background: transparent;
+	font-family: var(--font-monospace);
+	font-size: 0.82em;
+	line-height: 1.65;
+	white-space: pre-wrap;
+	word-break: break-word;
+	color: var(--text-muted);
+}
+
+.dsv-md-bar {
+	display: flex;
+	justify-content: flex-end;
+	margin-top: 6px;
+}
+
+.dsv-md-toggle {
+	min-height: 26px;
+	padding: 2px 9px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 999px;
+	background: transparent;
+	color: var(--text-muted);
+	font-size: 0.74em;
+	box-shadow: none;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.dsv-md-toggle:hover {
+	color: var(--text-normal);
+	border-color: var(--background-modifier-border-hover);
+}
+
+/* 当前在看源码：给个实底，别让用户忘了自己在哪个视图 */
+.dsv-md-toggle.is-source {
+	background: var(--background-secondary);
+	color: var(--text-normal);
+}
+
+/* —— 悬浮球：后台任务环形进度 —— */
+.dsv-fab-ring {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	transform: rotate(-90deg);
+	pointer-events: none;
+	opacity: 0;
+	transition: opacity 200ms ease;
+}
+
+.dsv-fab-ring circle {
+	fill: none;
+	stroke-width: 2.5;
+}
+
+.dsv-fab-ring-track {
+	stroke: transparent;
+}
+
+.dsv-fab-ring-bar {
+	stroke: var(--interactive-accent);
+	stroke-linecap: round;
+	stroke-dashoffset: 0;
+	transition: stroke-dashoffset 240ms linear;
+	transform-origin: 50% 50%;
+}
+
+.dsv-fab.has-progress .dsv-fab-ring,
+.dsv-fab.is-running .dsv-fab-ring {
+	opacity: 1;
+}
+
+/* 总量未知时用不定态：一小段圆弧自己转 */
+.dsv-fab.is-running .dsv-fab-ring-bar {
+	stroke-dasharray: 30 121;
+	animation: dsv-ring-turn 1.15s linear infinite;
+}
+
+.dsv-fab.is-done .dsv-fab-art {
+	animation: dsv-tap 380ms cubic-bezier(0.2, 1.6, 0.4, 1);
+}
+
+@keyframes dsv-ring-turn {
+	to {
+		transform: rotate(360deg);
+	}
 }
 
 /* 悬浮小人：会呼吸、会走、被戳会蹦 */
@@ -1092,25 +1621,46 @@
 }
 
 @keyframes dsv-breath {
-	0%, 100% { transform: translateY(0) scale(1); }
-	50% { transform: translateY(-1.5px) scale(1.02); }
+	0%,
+	100% {
+		transform: translateY(0) scale(1);
+	}
+	50% {
+		transform: translateY(-1.5px) scale(1.02);
+	}
 }
 
 @keyframes dsv-walk {
-	from { transform: translateY(0) rotate(-3deg); }
-	to { transform: translateY(-4px) rotate(3deg); }
+	from {
+		transform: translateY(0) rotate(-3deg);
+	}
+	to {
+		transform: translateY(-4px) rotate(3deg);
+	}
 }
 
 @keyframes dsv-land {
-	0% { transform: scale(1.08, 0.9); }
-	60% { transform: scale(0.96, 1.05); }
-	100% { transform: scale(1); }
+	0% {
+		transform: scale(1.08, 0.9);
+	}
+	60% {
+		transform: scale(0.96, 1.05);
+	}
+	100% {
+		transform: scale(1);
+	}
 }
 
 @keyframes dsv-tap {
-	0% { transform: translateY(0) scale(1); }
-	40% { transform: translateY(-10px) scale(1.06, 0.94); }
-	100% { transform: translateY(0) scale(1); }
+	0% {
+		transform: translateY(0) scale(1);
+	}
+	40% {
+		transform: translateY(-10px) scale(1.06, 0.94);
+	}
+	100% {
+		transform: translateY(0) scale(1);
+	}
 }
 
 /* 「我的补充」编辑页 */
@@ -1170,27 +1720,7 @@
 	margin-top: 14px;
 }
 
-/* 功能条：右对齐 + 齿轮 */
-.dsv-fnbar {
-	justify-content: flex-end;
-}
-
-.dsv-fn-edit {
-	border: 1px dashed var(--background-modifier-border);
-	background: transparent;
-	color: var(--text-muted);
-	border-radius: 999px;
-	padding: 4px 9px;
-	cursor: pointer;
-	line-height: 1.1;
-}
-
-.dsv-fn-edit:hover {
-	color: var(--text-normal);
-	border-color: var(--text-muted);
-}
-
-/* 弹窗：左内容 + 右侧竖排功能栏 */
+/* 弹窗主体：整宽内容（右侧竖排已经拆掉，输入区不再被挤） */
 .dsv-body {
 	display: flex;
 	gap: 10px;
@@ -1205,39 +1735,420 @@
 	gap: var(--dsv-gap);
 }
 
-.dsv-rail {
-	flex: 0 0 auto;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	align-items: stretch;
-	padding-top: 4px;
-	position: sticky;
-	top: 6px;
+/* —— 移动端：热区 ≥44px，拇指够得到 —— */
+.dsv-chip,
+.dsv-shot-btn,
+.dsv-shot-x,
+.dsv-actions button,
+.dsv-dock-btn,
+.dsv-pill,
+.dsv-md-toggle {
+	touch-action: manipulation;
 }
 
-.dsv-rail .dsv-fn {
-	width: auto;
-	min-width: 40px;
-	padding: 7px 9px;
+.is-mobile .dsv-strip {
+	height: 42px;
+}
+
+.is-mobile .dsv-strip-fade {
+	right: 38px;
+}
+
+.is-mobile .dsv-pill {
+	height: 32px;
 	font-size: 13px;
-	text-align: center;
-	white-space: nowrap;
+	padding: 0 12px;
 }
 
-.dsv-rail .dsv-fn.is-on {
-	font-size: 12px;
+.is-mobile .dsv-pill-edit {
+	width: 32px;
+	height: 32px;
+	min-height: 32px;
 }
 
-/* 手机上进一步收窄，避免挤压输入区 */
+.is-mobile .dsv-dock-btn {
+	min-height: 44px;
+	padding: 6px 10px;
+	font-size: 0.84em;
+}
+
+.is-mobile .dsv-dock-btn .svg-icon {
+	width: 17px;
+	height: 17px;
+}
+
+.is-mobile .dsv-chip {
+	min-height: 34px;
+}
+
+.is-mobile .dsv-md-toggle {
+	min-height: 32px;
+	padding: 2px 10px;
+}
+
+.is-mobile .dsv-modebadge {
+	font-size: 0.76em;
+}
+
+/* 窄屏：托盘和工具坞允许换行，别把输入框挤窄 */
 @media (max-width: 520px) {
-	.dsv-rail .dsv-fn {
-		min-width: 34px;
-		padding: 6px 6px;
-		font-size: 12px;
-	}
-
 	.dsv-body {
 		gap: 6px;
 	}
+
+	.dsv-dock {
+		flex-wrap: wrap;
+	}
+
+	.dsv-dock-btn.is-quiet {
+		margin-left: 0;
+	}
+}
+
+/* ——————————————— 资料工作台（Notebook Studio · Editorial Craft） ——————————————— */
+.dsv-studio-modal {
+	--dsv-studio: #2e6f78;
+	--dsv-studio-soft: rgba(46, 111, 120, 0.10);
+	--dsv-studio-line: rgba(46, 111, 120, 0.32);
+	--dsv-radius: 12px;
+	--dsv-radius-s: 8px;
+	max-width: 820px;
+	width: min(820px, 92vw);
+}
+
+.theme-dark .dsv-studio-modal {
+	--dsv-studio: #68bec9;
+	--dsv-studio-soft: rgba(104, 190, 201, 0.14);
+	--dsv-studio-line: rgba(104, 190, 201, 0.38);
+}
+
+.dsv-studio-modal,
+.dsv-studio-modal *,
+.dsv-studio-modal *::before,
+.dsv-studio-modal *::after {
+	box-sizing: border-box;
+}
+
+.dsv-studio-modal .modal-content {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding-top: 12px;
+}
+
+.dsv-studio-modal h2 {
+	margin: 0;
+	padding-bottom: 10px;
+	font-size: 1.12em;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+	color: var(--text-normal);
+	border-bottom: 1px solid var(--background-modifier-border);
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.dsv-studio-modal h2::before {
+	content: "";
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--dsv-studio);
+	flex: 0 0 auto;
+}
+
+.dsv-studio-modal h3 {
+	margin: 8px 0 2px;
+	font-size: 0.84em;
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	color: var(--text-muted);
+}
+
+.dsv-studio-modal > .modal-content > p,
+.dsv-studio-web > p {
+	margin: 0;
+	font-size: 0.78em;
+	line-height: 1.55;
+	color: var(--text-faint);
+}
+
+.dsv-studio-controls,
+.dsv-studio-web {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	padding: 12px;
+	border-radius: var(--dsv-radius);
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+}
+
+.dsv-studio-web > p {
+	flex: 1 0 100%;
+	margin-bottom: 2px;
+}
+
+.dsv-studio-controls select,
+.dsv-studio-controls input[type="search"],
+.dsv-studio-web input[type="text"],
+.dsv-studio-result input[type="text"],
+.dsv-studio-jobs input[type="text"] {
+	min-width: 160px;
+	min-height: 36px;
+	flex: 1 1 180px;
+	padding: 6px 10px;
+	border-radius: var(--dsv-radius-s);
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 0.86em;
+}
+
+.dsv-studio-controls label {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	flex: 1 0 100%;
+	padding-top: 6px;
+	margin-top: 2px;
+	border-top: 1px solid var(--background-modifier-border);
+	font-size: 0.8em;
+	color: var(--text-muted);
+}
+
+.dsv-studio-sources {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--dsv-radius);
+	background: var(--background-primary);
+	overflow: hidden;
+}
+
+.dsv-studio-sources > p {
+	margin: 0;
+	padding: 14px;
+	font-size: 0.82em;
+	color: var(--text-faint);
+	text-align: center;
+}
+
+.dsv-studio-source {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 9px 12px;
+	font-size: 0.84em;
+	border-bottom: 1px solid var(--background-modifier-border);
+	transition: background-color 120ms ease;
+}
+
+.dsv-studio-source:last-child {
+	border-bottom: none;
+}
+
+.dsv-studio-source:hover {
+	background: var(--background-secondary);
+}
+
+.dsv-studio-source label {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: 1 1 auto;
+	overflow-wrap: anywhere;
+	color: var(--text-normal);
+	cursor: pointer;
+}
+
+.dsv-studio-question {
+	width: 100%;
+	min-height: 76px;
+	padding: 11px 13px;
+	border-radius: var(--dsv-radius);
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-family: var(--font-text);
+	font-size: 15px;
+	line-height: 1.6;
+	resize: vertical;
+	transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.dsv-studio-question:focus {
+	outline: none;
+	border-color: var(--dsv-studio-line);
+	box-shadow: 0 0 0 3px var(--dsv-studio-soft);
+}
+
+.dsv-studio-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 7px;
+	align-items: center;
+}
+
+.dsv-studio-actions button {
+	min-height: 34px;
+	padding: 5px 13px;
+	border-radius: 999px;
+	border: 1px solid var(--dsv-studio-line);
+	background: var(--dsv-studio-soft);
+	color: var(--dsv-studio);
+	font-size: 0.83em;
+	font-weight: 500;
+	box-shadow: none;
+	cursor: pointer;
+	touch-action: manipulation;
+	transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.dsv-studio-actions button:first-child {
+	background: var(--dsv-studio);
+	border-color: var(--dsv-studio);
+	color: #fff;
+	font-weight: 600;
+}
+
+.theme-dark .dsv-studio-actions button:first-child {
+	color: #0e1c1e;
+}
+
+.dsv-studio-actions button:hover {
+	filter: brightness(1.06);
+}
+
+.dsv-studio-status {
+	font-size: 0.8em;
+	color: var(--dsv-studio);
+	margin: 2px 0;
+}
+
+.dsv-studio-status:empty {
+	display: none;
+}
+
+.dsv-studio-result,
+.dsv-studio-jobs {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	overflow-wrap: anywhere;
+}
+
+.dsv-studio-result:empty {
+	display: none;
+}
+
+.dsv-studio-result > p {
+	margin: 0;
+	font-size: 0.76em;
+	line-height: 1.5;
+	color: var(--text-muted);
+	font-variant-numeric: tabular-nums;
+}
+
+.dsv-studio-markdown {
+	padding: 14px 16px;
+	border-radius: var(--dsv-radius);
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	font-size: 0.93em;
+	line-height: 1.72;
+}
+
+.dsv-studio-markdown > :first-child {
+	margin-top: 0;
+}
+
+.dsv-studio-markdown > :last-child {
+	margin-bottom: 0;
+}
+
+.dsv-studio-markdown blockquote {
+	margin: 8px 0;
+	padding: 2px 0 2px 12px;
+	border-left: 2.5px solid var(--dsv-studio-line);
+	color: var(--text-muted);
+}
+
+.dsv-studio-markdown table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 8px 0;
+	font-size: 0.9em;
+	font-variant-numeric: tabular-nums;
+}
+
+.dsv-studio-markdown th {
+	text-align: left;
+	font-weight: 600;
+	padding: 6px 8px;
+	border-bottom: 1.5px solid var(--background-modifier-border);
+}
+
+.dsv-studio-markdown td {
+	padding: 6px 8px;
+	border-bottom: 1px solid var(--background-modifier-border-hover);
+}
+
+.dsv-studio-result details,
+.dsv-studio-jobs details {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--dsv-radius-s);
+	padding: 8px 12px;
+	background: var(--background-primary);
+}
+
+.dsv-studio-result details summary,
+.dsv-studio-jobs details summary {
+	cursor: pointer;
+	font-size: 0.82em;
+	font-weight: 500;
+	color: var(--text-normal);
+}
+
+.dsv-studio-result pre,
+.dsv-studio-jobs pre {
+	white-space: pre-wrap;
+	word-break: break-word;
+	max-height: 22em;
+	overflow: auto;
+	margin: 8px 0 4px;
+	padding: 10px 12px;
+	border-radius: var(--dsv-radius-s);
+	background: var(--background-secondary);
+	font-family: var(--font-text);
+	font-size: 0.82em;
+	line-height: 1.6;
+}
+
+.dsv-studio-modal button {
+	min-height: 34px;
+	border-radius: var(--dsv-radius-s);
+	touch-action: manipulation;
+}
+
+.is-mobile .dsv-studio-modal {
+	width: 100%;
+	max-width: 100%;
+	height: 100%;
+	max-height: 100%;
+	border-radius: 0;
+	margin: 0;
+}
+
+.is-mobile .dsv-studio-modal button {
+	min-height: 44px;
+}
+
+.is-mobile .dsv-studio-actions button {
+	min-height: 38px;
+	padding: 6px 14px;
 }

@@ -1,0 +1,104 @@
+/** Local PPTX extraction; slide images are returned, not interpreted as text. */
+import { unzipSync, strFromU8 } from "fflate";
+
+export interface PptxImage { path: string; data: Uint8Array; }
+export interface PptxSlide { page: number; text: string; notes: string; images: PptxImage[]; }
+export interface PptxChunk { firstPage: number; lastPage: number; slides: PptxSlide[]; text: string; }
+
+const DRAWING = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const PRESENTATION = "http://schemas.openxmlformats.org/presentationml/2006/main";
+const OFFICE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+const MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+const MAX_EXPANDED_BYTES = 100 * 1024 * 1024;
+
+type Files = Record<string, Uint8Array>;
+interface Relationship { id: string; type: string; target: string; }
+
+function xml(files: Files, path: string): Document {
+	const data = files[path];
+	if (!data) throw new Error(`PPTX is missing ${path}`);
+	const doc = new DOMParser().parseFromString(strFromU8(data), "application/xml");
+	if (doc.getElementsByTagName("parsererror").length) throw new Error(`Invalid PPTX XML: ${path}`);
+	return doc;
+}
+
+function resolvePath(baseFile: string, target: string): string {
+	const parts = target.startsWith("/") ? [] : baseFile.split("/").slice(0, -1);
+	for (const part of target.split("/")) {
+		if (!part || part === ".") continue;
+		if (part === "..") {
+			if (!parts.length) throw new Error("Invalid PPTX relationship path");
+			parts.pop();
+		} else parts.push(part);
+	}
+	return parts.join("/");
+}
+
+function relsPath(path: string): string {
+	const slash = path.lastIndexOf("/");
+	return `${path.slice(0, slash)}/_rels/${path.slice(slash + 1)}.rels`;
+}
+
+function relationships(files: Files, path: string): Relationship[] {
+	const relPath = relsPath(path);
+	if (!files[relPath]) return [];
+	const elements = xml(files, relPath).getElementsByTagNameNS("*", "Relationship");
+	return Array.from(elements).filter((el) => el.getAttribute("TargetMode") !== "External").map((el) => ({
+		id: el.getAttribute("Id") ?? "",
+		type: el.getAttribute("Type") ?? "",
+		target: resolvePath(path, el.getAttribute("Target") ?? ""),
+	}));
+}
+
+function paragraphs(doc: Document): string {
+	return Array.from(doc.getElementsByTagNameNS(DRAWING, "p"))
+		.map((p) => Array.from(p.getElementsByTagNameNS(DRAWING, "t")).map((el) => el.textContent ?? "").join(""))
+		.filter((line) => line.trim().length > 0).join("\n");
+}
+
+/** Throws rather than silently dropping unsupported or oversized source material. */
+export function parsePptx(input: ArrayBuffer | Uint8Array): PptxSlide[] {
+	const data = input instanceof Uint8Array ? input : new Uint8Array(input);
+	if (data.byteLength > MAX_ARCHIVE_BYTES) throw new Error("PPTX exceeds the 50 MB input limit");
+	let expanded = 0;
+	const files = unzipSync(data, { filter: (entry) => {
+		const wanted = entry.name === "ppt/presentation.xml" || entry.name === "ppt/_rels/presentation.xml.rels" ||
+			/^ppt\/(slides|notesSlides)\/(?:_rels\/)?[^/]+\.(?:xml|rels)$/.test(entry.name) || /^ppt\/media\/[^/]+$/.test(entry.name);
+		if (!wanted) return false;
+		if (entry.originalSize > MAX_ENTRY_BYTES) throw new Error(`PPTX entry exceeds 16 MB: ${entry.name}`);
+		expanded += entry.originalSize;
+		if (expanded > MAX_EXPANDED_BYTES) throw new Error("PPTX expanded content exceeds 100 MB");
+		return true;
+	} });
+	const presentationPath = "ppt/presentation.xml";
+	const rels = relationships(files, presentationPath);
+	const slideIds = Array.from(xml(files, presentationPath).getElementsByTagNameNS(PRESENTATION, "sldId"));
+	if (!slideIds.length) throw new Error("PPTX contains no slides");
+	return slideIds.map((slideId, index) => {
+		const id = slideId.getAttributeNS(OFFICE_REL, "id");
+		const slidePath = rels.find((rel) => rel.id === id && rel.type.endsWith("/slide"))?.target;
+		if (!slidePath || !/^ppt\/slides\/slide\d+\.xml$/.test(slidePath)) throw new Error(`Missing PPTX slide ${index + 1}`);
+		const links = relationships(files, slidePath);
+		const notePath = links.find((rel) => rel.type.endsWith("/notesSlide"))?.target;
+		const images = links.filter((rel) => rel.type.endsWith("/image") && rel.target.startsWith("ppt/media/"))
+			.map((rel): PptxImage => {
+				const image = files[rel.target];
+				if (!image) throw new Error(`Missing PPTX image ${rel.target}`);
+				return { path: rel.target, data: image };
+			});
+		return { page: index + 1, text: paragraphs(xml(files, slidePath)),
+			notes: notePath ? paragraphs(xml(files, notePath)) : "", images };
+	});
+}
+
+export function chunkPptxSlides(slides: PptxSlide[], pagesPerChunk = 12): PptxChunk[] {
+	if (!Number.isInteger(pagesPerChunk) || pagesPerChunk < 1 || pagesPerChunk > 15) throw new Error("Invalid PPTX chunk size");
+	const chunks: PptxChunk[] = [];
+	for (let i = 0; i < slides.length; i += pagesPerChunk) {
+		const part = slides.slice(i, i + pagesPerChunk);
+		chunks.push({ firstPage: part[0].page, lastPage: part[part.length - 1].page, slides: part,
+			text: part.map((slide) => `## 第 ${slide.page} 页\n${slide.text || "（无可提取文本）"}${slide.notes ? `\n备注：${slide.notes}` : ""}${slide.images.length ? `\n图片：${slide.images.length} 张（需另行识别）` : ""}`).join("\n\n") });
+	}
+	return chunks;
+}

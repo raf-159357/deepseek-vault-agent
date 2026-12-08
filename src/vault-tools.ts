@@ -1,6 +1,7 @@
 import { F } from "./i18n";
 import { App, TFile, TFolder, normalizePath } from "obsidian";
 import type { PendingOp } from "./types";
+import { assertStagedAvailable, materializeShots, type AttachmentMode } from "./shot-save";
 
 // 配置目录不一定是 .obsidian（用户可改），统一交给下面的「隐藏目录」规则拦，避免写死路径
 const FORBIDDEN_SEGMENTS = [".git", ".trash", "node_modules"];
@@ -166,9 +167,23 @@ async function trash(app: App, path: string): Promise<void> {
 /**
  * 真正执行排队的写操作。任何一步失败都会中断并抛出，已完成的步骤不会回滚
  * （Obsidian 没有事务，与其假装能回滚，不如把进度如实告诉用户）。
+ *
+ * 写笔记时先把 `![[shot-N]]` 占位符换成真实路径（图也在这一刻才归档），
+ * 所以「选图」和「写进哪篇」彻底解耦：新建笔记不会再污染当前打开的老笔记。
  */
-export async function applyOps(app: App, ops: PendingOp[]): Promise<string[]> {
+export interface ApplyOptions {
+	/** 图片归档策略，默认按目标笔记的 assets 分目录 */
+	attachmentMode?: AttachmentMode;
+}
+
+export async function applyOps(app: App, ops: PendingOp[], options: ApplyOptions = {}): Promise<string[]> {
+	for (const op of ops) {
+		if (op.kind === "write") assertStagedAvailable(op.content, op.images ?? []);
+	}
 	const done: string[] = [];
+	const mode = options.attachmentMode ?? "skill";
+	/** 同一张图被两篇笔记引用时只存一份，第二篇直接用同一个路径 */
+	const archivedShots = new Map<string, string>();
 	for (const op of ops) {
 		if (op.kind === "folder") {
 			await ensureFolder(app, op.path);
@@ -197,15 +212,23 @@ export async function applyOps(app: App, ops: PendingOp[]): Promise<string[]> {
 		// write
 		const path = safePath(asMarkdownPath(op.path));
 		if (op.content.length > MAX_WRITE_CHARS) throw new Error(`「${path}」内容超过 20 万字，拒绝写入。`);
-		const body = op.content.replace(/\r\n/g, "\n");
 		const existing = app.vault.getAbstractFileByPath(path);
 
 		if (op.mode === "create" && existing) throw new Error(`「${path}」已经存在，改用追加或覆盖。`);
 
+		// 先校验再落图：报错时不该在库里白留一堆没人引用的图片
+		const tokens = op.images ?? [];
+		const needsShots = tokens.length > 0 || /!\[\[shot-\d+\]\]/.test(op.content);
+		const materialized = needsShots
+			? await materializeShots(app, op.content.replace(/\r\n/g, "\n"), path, tokens, mode, archivedShots)
+			: { content: op.content.replace(/\r\n/g, "\n"), saved: [] as string[], missing: [] as string[] };
+		const body = materialized.content;
+		const shotSuffix = materialized.saved.length ? `（含 ${materialized.saved.length} 张图）` : "";
+
 		if (!existing) {
 			await ensureFolder(app, parentOf(path));
 			await app.vault.create(path, body.endsWith("\n") ? body : `${body}\n`);
-			done.push(`已新建「${path}」`);
+			done.push(`已新建「${path}」${shotSuffix}`);
 			continue;
 		}
 
@@ -216,10 +239,10 @@ export async function applyOps(app: App, ops: PendingOp[]): Promise<string[]> {
 				const head = data.replace(/\s+$/, "");
 				return `${head ? `${head}\n\n` : ""}${body.replace(/\s+$/, "")}\n`;
 			});
-			done.push(`已追加到「${path}」`);
+			done.push(`已追加到「${path}」${shotSuffix}`);
 		} else {
 			await app.vault.process(file, () => (body.endsWith("\n") ? body : `${body}\n`));
-			done.push(`已覆盖「${path}」`);
+			done.push(`已覆盖「${path}」${shotSuffix}`);
 		}
 	}
 	return done;

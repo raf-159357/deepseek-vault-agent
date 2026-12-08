@@ -8,7 +8,7 @@ import { cropImage, pickImage } from "../image";
 import { openCropSheet } from "../crop";
 import { FULL_RECT } from "../crop-math";
 import { prepareShot } from "../shot";
-import { replaceShot } from "../shot-save";
+import { releaseShots, updateStaged } from "../shot-save";
 import { estimateCost, isEmptyUsage, savedByCache, type Usage } from "../usage";
 import { F, s } from "../i18n";
 import { MAX_IMAGES } from "../types";
@@ -61,6 +61,8 @@ export class VoiceModal extends Modal {
 	private visionHinted = false;
 	private usage: Usage | null = null;
 	private usedModel = "";
+	/** 这一轮带的图片占位符，写入时才知道图该落到哪篇笔记 */
+	private lastShotTokens: string[] = [];
 
 	constructor(app: App, plugin: DeepSeekVoicePlugin, ctx: VoiceContext, options: VoiceModalOptions = {}) {
 		super(app);
@@ -187,6 +189,7 @@ export class VoiceModal extends Modal {
 			if (!ready) return;
 			this.images.push(ready);
 			this.renderShots();
+			if (ready.token) new Notice(F.shotStaged(this.images.length), 4000);
 			if (!this.visionHinted && !supportsVision(this.plugin.settings.model)) {
 				this.visionHinted = true;
 				new Notice(F.visionSwap(), 7000);
@@ -222,7 +225,8 @@ export class VoiceModal extends Modal {
 		const base = current.original ?? current.dataUrl;
 		const choice = await openCropSheet(base, current.crop ?? FULL_RECT, this.plugin.settings.shotToNote);
 		if (!choice) return;
-		this.images[index] = await replaceShot(this.app, await cropImage(base, choice.rect, current));
+		// 暂存池里换掉同一张：磁盘上还没有它，占位符也不变
+		this.images[index] = updateStaged(await cropImage(base, choice.rect, current));
 		this.renderShots();
 	}
 
@@ -360,7 +364,9 @@ export class VoiceModal extends Modal {
 		this.setBusy(true);
 
 		try {
-			const messages = buildMessages(this.ctx, instruction, this.mode, this.plugin.settings);
+			// 图还没落盘：先把占位符交给模型，正文里它想放图就写占位符
+			this.lastShotTokens = this.images.map((img) => img.token).filter((token): token is string => !!token);
+			const messages = buildMessages(this.ctx, instruction, this.mode, this.plugin.settings, this.lastShotTokens);
 			const detail = await chatCompletionDetailed(this.plugin.settings, messages, {
 				json: true,
 				images: this.images.map((img) => img.dataUrl),
@@ -445,7 +451,13 @@ export class VoiceModal extends Modal {
 		if (!this.lastResult) return;
 		try {
 			guardFileSize(this.ctx.file);
-			const message = await writeResult(this.plugin, this.ctx, this.lastResult);
+			// 到这里才知道图该进哪篇笔记：新建就进新笔记，追加/改写才进当前这篇
+			const message = await writeResult(this.plugin, this.ctx, this.lastResult, {
+				shotTokens: this.lastShotTokens,
+				attachmentMode: this.plugin.settings.attachmentMode,
+			});
+			releaseShots(this.lastShotTokens);
+			this.lastShotTokens = [];
 			new Notice(message);
 			this.close();
 		} catch (err) {

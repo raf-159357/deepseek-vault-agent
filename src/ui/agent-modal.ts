@@ -1,4 +1,4 @@
-import { App, Modal, Notice, setIcon } from "obsidian";
+import { App, MarkdownRenderer, Modal, Notice, setIcon } from "obsidian";
 import type DeepSeekVoicePlugin from "../main";
 import { ApiError, supportsVision, transcribe } from "../deepseek";
 import { commitAgent, continueAgent, followUpAgent, runAgent } from "../agent";
@@ -10,7 +10,7 @@ import { cropImage, pickImage } from "../image";
 import { openCropSheet } from "../crop";
 import { FULL_RECT } from "../crop-math";
 import { prepareShot } from "../shot";
-import { replaceShot } from "../shot-save";
+import { releaseShots, updateStaged } from "../shot-save";
 import { clearPending, loadPending, savePending } from "../pending-store";
 import { estimateCost, savedByCache, isEmptyUsage, type Usage } from "../usage";
 import { F, isEn, s } from "../i18n";
@@ -40,7 +40,11 @@ export class AgentModal extends Modal {
 	private inputEl!: HTMLTextAreaElement;
 	private runBtn!: HTMLButtonElement;
 	private recBtn: HTMLButtonElement | null = null;
+	private recLabel: HTMLElement | null = null;
 	private recHint: HTMLElement | null = null;
+	private recHintTimer: number | null = null;
+	private deckEl!: HTMLElement;
+	private chipsEl: HTMLElement | null = null;
 	private shotsEl: HTMLElement | null = null;
 	private shotBtns: HTMLButtonElement[] = [];
 	private paused = false;
@@ -51,7 +55,11 @@ export class AgentModal extends Modal {
 	private resultEl!: HTMLElement;
 	private threadEl: HTMLElement | null = null;
 	private badgeEl!: HTMLElement;
+	private modeBadgeEl!: HTMLElement;
+	private statusDotEl!: HTMLElement;
 	private newChatBtn!: HTMLButtonElement;
+	/** 技能胶囊条：DOM 一次挂载，点选只切 is-on，绝不重建（安卓上重绘会吞点击） */
+	private pillEls = new Map<string, HTMLElement>();
 	private busy = false;
 
 	private recorder: WavRecorder | null = null;
@@ -63,7 +71,7 @@ export class AgentModal extends Modal {
 	/** 下一句要顺手告诉模型的补充说明（上一批操作执行了 / 被丢弃了） */
 	private appliedNote = "";
 	private visionHinted = false;
-	/** 没存进库时只提醒一次，别每次加图都弹 */
+	/** 没开启归档时只提醒一次，别每次加图都弹 */
 	private shotHinted = false;
 	private stepCount = 0;
 	/** 上传的文本附件，随下一条指令一起发 */
@@ -84,10 +92,16 @@ export class AgentModal extends Modal {
 		contentEl.empty();
 		contentEl.addClass("dsv-content");
 
+		// —— 抬头：标题 + 当前模式徽章 + 后台状态灯 + 新对话 ——
 		const head = contentEl.createDiv({ cls: "dsv-head" });
 		const headTop = head.createDiv({ cls: "dsv-head-top" });
-		headTop.createDiv({ cls: "dsv-title", text: s("amTitle") });
-		this.newChatBtn = headTop.createEl("button", { cls: "dsv-newchat", text: s("amNewChat") });
+		const titleWrap = headTop.createDiv({ cls: "dsv-titlewrap" });
+		titleWrap.createDiv({ cls: "dsv-title", text: s("amTitle") });
+		this.modeBadgeEl = titleWrap.createDiv({ cls: "dsv-modebadge" });
+		const tools = headTop.createDiv({ cls: "dsv-head-tools" });
+		this.statusDotEl = tools.createDiv({ cls: "dsv-status is-idle" });
+		this.statusDotEl.setAttribute("title", isEn() ? "No background task" : "当前没有后台任务");
+		this.newChatBtn = tools.createEl("button", { cls: "dsv-newchat", text: s("amNewChat") });
 		this.newChatBtn.addEventListener("click", () => void this.newChat());
 		const where = this.ctx.file ? this.ctx.file.path : isEn() ? "no note open" : "当前没有打开的笔记";
 		head.createDiv({
@@ -96,47 +110,14 @@ export class AgentModal extends Modal {
 		});
 		this.badgeEl = head.createDiv({ cls: "dsv-badge" });
 
-		// 左内容 + 右功能栏：功能竖着排在右边，不压输入区
+		// 顶部横向技能胶囊条，替换掉原来会抖动的右侧竖排
+		this.buildSkillStrip(head);
+
 		const body = contentEl.createDiv({ cls: "dsv-body" });
 		const main = body.createDiv({ cls: "dsv-main" });
-		const rail = body.createDiv({ cls: "dsv-rail" });
-		this.buildFnRail(rail);
 
-		const chips = main.createDiv({ cls: "dsv-chips" });
-		for (const text of s("amSamples").split("\n")) {
-			const chip = chips.createEl("button", { cls: "dsv-chip", text });
-			chip.addEventListener("click", () => {
-				this.inputEl.value = text;
-				this.inputEl.focus();
-				this.autoGrow();
-			});
-		}
-
-		this.buildShots(main);
-
-		if (this.plugin.settings.asrEnabled) {
-			const rec = main.createDiv({ cls: "dsv-rec" });
-			this.recBtn = rec.createEl("button", { cls: "dsv-recbtn", text: s("vmStart") });
-			this.recBtn.addEventListener("click", () => void this.toggleRecord());
-			this.recHint = rec.createDiv({ cls: "dsv-rechint" });
-			this.recHint.setText(
-				isEn()
-					? `Say what it should do, then tap again (max ${MAX_RECORD_SECONDS}s).`
-					: `说清楚要它做什么，说完再点一下（最长 ${MAX_RECORD_SECONDS} 秒）。`
-			);
-		}
-
-		this.inputEl = main.createEl("textarea", { cls: "dsv-input" });
-		this.inputEl.rows = 4;
-		this.inputEl.placeholder = s("amPlaceholder");
-		this.inputEl.value = this.presetText;
-		this.inputEl.addEventListener("input", () => this.autoGrow());
-		this.inputEl.addEventListener("keydown", (evt: KeyboardEvent) => {
-			if (evt.key === "Enter" && (evt.metaKey || evt.ctrlKey)) {
-				evt.preventDefault();
-				void this.run();
-			}
-		});
+		this.buildSuggestions(main);
+		this.buildComposer(main);
 
 		this.stepsHead = main.createDiv({ cls: "dsv-steps-head" });
 		this.stepsEl = main.createDiv({ cls: "dsv-steps" });
@@ -149,7 +130,7 @@ export class AgentModal extends Modal {
 		this.runBtn.addEventListener("click", () => {
 			if (this.busy) {
 				this.paused = true;
-				this.runBtn.setText("正在暂停…");
+				this.runBtn.setText(isEn() ? "Pausing…" : "正在暂停…");
 				return;
 			}
 			void this.run();
@@ -158,6 +139,7 @@ export class AgentModal extends Modal {
 		this.autoGrow();
 		this.adoptSession();
 		this.syncHead();
+		this.syncModeBadge();
 		void this.restoreQueue();
 
 		window.setTimeout(() => {
@@ -175,34 +157,155 @@ export class AgentModal extends Modal {
 			void this.recorder.cancel();
 			this.recorder = null;
 		}
+		// 只在没有后台任务时才熄灯：接了 Codex 的 PPT 队列后，关弹窗不该把进度环灭掉
+		if (!this.plugin.hasBackgroundJobs?.()) this.plugin.setFabRunning(false);
 		this.contentEl.empty();
 	}
 
-	/** 右侧功能栏：竖排；选中的展开成「学 学习拆解」，其余只留单字省宽度 */
-	private buildFnRail(rail: HTMLElement): void {
-		const paint = (): void => {
-			rail.empty();
-			for (const sk of SKILLS) {
-				const on = this.plugin.settings.currentSkillId === sk.id;
-				const b = rail.createEl("button", {
-					cls: `dsv-fn${on ? " is-on" : ""}`,
-					text: on ? `${sk.icon} ${sk.name}` : sk.icon,
-				});
-				b.setAttribute("title", `${sk.name} · ${sk.desc}`);
-				b.style.setProperty("--fn", sk.color);
-				b.addEventListener("click", () => {
-					this.plugin.settings.currentSkillId = sk.id;
-					void this.plugin.saveSettings();
-					paint();
-				});
-			}
-			const edit = rail.createEl("button", { cls: "dsv-fn-edit", text: "✎" });
-			edit.setAttribute("title", isEn() ? "Edit my additions" : "编辑「我的补充」");
-			edit.addEventListener("click", () => {
-				new SkillMineModal(this.plugin, this.plugin.settings.currentSkillId, () => paint()).open();
+	/** 顶部胶囊条：定高、可横滑、点选只切类名 */
+	private buildSkillStrip(parent: HTMLElement): void {
+		const strip = parent.createDiv({ cls: "dsv-strip" });
+		const scroller = strip.createDiv({ cls: "dsv-strip-scroll" });
+		this.pillEls.clear();
+		for (const sk of SKILLS) {
+			const on = this.plugin.settings.currentSkillId === sk.id;
+			const b = scroller.createEl("button", {
+				cls: `dsv-pill${on ? " is-on" : ""}`,
+				text: `${sk.icon} ${sk.name}`,
 			});
-		};
-		paint();
+			b.setAttribute("title", `${sk.name} · ${sk.desc}`);
+			// data-skill 决定配色：浅色/深色两套墨色表都在 CSS 里，不再内联色值
+			b.dataset.skill = sk.id;
+			b.addEventListener("click", () => this.selectSkill(sk.id));
+			this.pillEls.set(sk.id, b);
+		}
+		// 右侧渐隐，暗示还能往右滑
+		const fade = strip.createDiv({ cls: "dsv-strip-fade" });
+		fade.setAttribute("aria-hidden", "true");
+		const edit = strip.createEl("button", { cls: "dsv-pill-edit", text: "✎" });
+		edit.setAttribute("title", isEn() ? "Edit my additions" : "编辑「我的补充」");
+		edit.addEventListener("click", () => {
+			new SkillMineModal(this.plugin, this.plugin.settings.currentSkillId, () => this.syncModeBadge()).open();
+		});
+	}
+
+	private selectSkill(id: string): void {
+		if (this.plugin.settings.currentSkillId === id) return;
+		this.plugin.settings.currentSkillId = id;
+		void this.plugin.saveSettings();
+		// 只改类名：不 empty()、不重建，正在响应点击的这个按钮节点始终在 DOM 上
+		for (const [key, el] of this.pillEls) el.toggleClass("is-on", key === id);
+		this.syncModeBadge();
+	}
+
+	private syncModeBadge(): void {
+		const skill = getSkill(this.plugin.settings.currentSkillId);
+		this.modeBadgeEl.setText(`${skill.icon} ${skill.name}`);
+		// 配色同样交给 data-skill 的双主题色表，避免深浅主题下手写色值发闷
+		this.modeBadgeEl.dataset.skill = skill.id;
+	}
+
+	/** 示例指令：只在还没开始对话时露出来，有轮次就收起，把注意力留给工作区 */
+	private buildSuggestions(parent: HTMLElement): void {
+		const chips = parent.createDiv({ cls: "dsv-chips" });
+		this.chipsEl = chips;
+		for (const text of s("amSamples").split("\n")) {
+			const chip = chips.createEl("button", { cls: "dsv-chip", text });
+			chip.addEventListener("click", () => {
+				this.inputEl.value = text;
+				this.inputEl.focus();
+				this.autoGrow();
+			});
+		}
+	}
+
+	/**
+	 * 输入区：一整张「静谧工作卡」。
+	 * 托盘 + 输入框 + 工具坞收在同一个容器里，只有一个外边框和一圈呼吸光环，
+	 * 不再是三段表单往上堆。右侧空位留给 NotebookLM Studio 按钮（Codex 接入）。
+	 */
+	private buildComposer(parent: HTMLElement): void {
+		const composer = parent.createDiv({ cls: "dsv-composer" });
+
+		// Source Deck：图片缩略图与文件胶囊统一收在输入框正上方
+		this.deckEl = composer.createDiv({ cls: "dsv-deck is-empty" });
+		this.shotsEl = this.deckEl.createDiv({ cls: "dsv-shot-list is-empty" });
+		this.fileChipEl = this.deckEl.createDiv({ cls: "dsv-filechip is-empty" });
+
+		this.inputEl = composer.createEl("textarea", { cls: "dsv-input" });
+		this.inputEl.rows = 4;
+		this.inputEl.placeholder = s("amPlaceholder");
+		this.inputEl.value = this.presetText;
+		this.inputEl.addEventListener("input", () => this.autoGrow());
+		this.inputEl.addEventListener("keydown", (evt: KeyboardEvent) => {
+			if (evt.key === "Enter" && (evt.metaKey || evt.ctrlKey)) {
+				evt.preventDefault();
+				void this.run();
+			}
+		});
+
+		const dock = composer.createDiv({ cls: "dsv-dock" });
+		const fileInput = dock.createEl("input", { type: "file" });
+		fileInput.addClass("dsv-file-input");
+		fileInput.accept = ".md,.markdown,.txt,.csv,.json";
+
+		const cam = this.dockButton(dock, "camera", s("amCamera"), () => void this.addImage(true));
+		const gal = this.dockButton(dock, "image", s("amGallery"), () => void this.addImage(false));
+		const fileBtn = this.dockButton(dock, "paperclip", isEn() ? "File" : "文件", () => fileInput.click());
+		fileInput.addEventListener("change", () => void this.attachFile(fileInput));
+		this.shotBtns = [cam, gal, fileBtn];
+		this.dockButton(dock, "book-open", isEn() ? "Studio" : "资料", () => this.plugin.openNotebook());
+
+		if (this.plugin.settings.asrEnabled) {
+			const rec = dock.createEl("button", { cls: "dsv-dock-btn" });
+			setIcon(rec, "mic");
+			this.recLabel = rec.createSpan({ cls: "dsv-dock-label", text: s("vmStart") });
+			this.recBtn = rec;
+			rec.addEventListener("click", () => void this.toggleRecord());
+		}
+
+		// 录音提示：常态不显示，只在录音中/出错/刚转写时露一行
+		this.recHint = composer.createDiv({ cls: "dsv-rechint" });
+		this.recHint.setText(
+			isEn()
+				? `Say what it should do, then tap again (max ${MAX_RECORD_SECONDS}s).`
+				: `说清楚要它做什么，说完再点一下（最长 ${MAX_RECORD_SECONDS} 秒）。`
+		);
+	}
+
+	/** 录音提示按需显隐：平时那行字纯占地方 */
+	private showRecHint(text: string, autoHideMs?: number): void {
+		if (!this.recHint) return;
+		this.recHint.setText(text);
+		this.recHint.addClass("is-on");
+		if (this.recHintTimer !== null) window.clearTimeout(this.recHintTimer);
+		if (autoHideMs) {
+			this.recHintTimer = window.setTimeout(() => {
+				this.recHintTimer = null;
+				this.recHint?.removeClass("is-on");
+			}, autoHideMs);
+		}
+	}
+
+	private hideRecHint(): void {
+		if (this.recHintTimer !== null) {
+			window.clearTimeout(this.recHintTimer);
+			this.recHintTimer = null;
+		}
+		this.recHint?.removeClass("is-on");
+	}
+
+	private dockButton(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLButtonElement {
+		const b = parent.createEl("button", { cls: "dsv-dock-btn" });
+		setIcon(b, icon);
+		b.createSpan({ cls: "dsv-dock-label", text: label });
+		b.addEventListener("click", onClick);
+		return b;
+	}
+
+	private recText(text: string): void {
+		if (this.recLabel) this.recLabel.setText(text);
+		else this.recBtn?.setText(text);
 	}
 
 	/** 上传一个文本类文件（md / txt / csv / json），内容随这一句一起发出去 */
@@ -224,46 +327,27 @@ export class AgentModal extends Modal {
 	}
 
 	private renderFileChip(): void {
-		if (!this.shotsEl) return;
-		if (!this.fileChipEl) {
-			this.fileChipEl = this.shotsEl.createDiv({ cls: "dsv-filechip" });
-		}
+		if (!this.fileChipEl) return;
 		this.fileChipEl.empty();
-		if (!this.fileCtx) return;
+		if (!this.fileCtx) {
+			this.fileChipEl.addClass("is-empty");
+			this.syncDeck();
+			return;
+		}
+		this.fileChipEl.removeClass("is-empty");
 		this.fileChipEl.createSpan({ text: `📄 ${this.fileCtx.name}` });
 		const x = this.fileChipEl.createEl("button", { cls: "dsv-filechip-x", text: "×" });
 		x.addEventListener("click", () => {
 			this.fileCtx = null;
-			this.fileChipEl?.empty();
+			this.renderFileChip();
 		});
+		this.syncDeck();
 	}
 
-	/** 拍照 / 相册：手机直接调系统相机，桌面上是选文件 */
-	private buildShots(parent: HTMLElement): void {
-		const wrap = parent.createDiv({ cls: "dsv-shots" });
-		const bar = wrap.createDiv({ cls: "dsv-shot-bar" });
-
-		const cam = bar.createEl("button", { cls: "dsv-shot-btn" });
-		setIcon(cam, "camera");
-		cam.createSpan({ cls: "dsv-shot-label", text: s("amCamera") });
-		cam.addEventListener("click", () => void this.addImage(true));
-		const gal = bar.createEl("button", { cls: "dsv-shot-btn" });
-		setIcon(gal, "image");
-		gal.createSpan({ cls: "dsv-shot-label", text: s("amGallery") });
-		gal.addEventListener("click", () => void this.addImage(false));
-		const fileBtn = bar.createEl("button", { cls: "dsv-shot-btn" });
-		setIcon(fileBtn, "paperclip");
-		fileBtn.createSpan({ cls: "dsv-shot-label", text: isEn() ? "File" : "文件" });
-		const fileInput = bar.createEl("input", { type: "file" });
-		fileInput.addClass("dsv-file-input");
-		fileInput.accept = ".md,.markdown,.txt,.csv,.json";
-		fileBtn.addEventListener("click", () => fileInput.click());
-		fileInput.addEventListener("change", () => void this.attachFile(fileInput));
-
-		this.shotBtns = [cam, gal, fileBtn];
-
-		this.shotsEl = wrap.createDiv({ cls: "dsv-shot-list" });
-		this.shotsEl.addClass("is-empty");
+	/** 托盘空的时候整体收起，不占输入框上面的空间 */
+	private syncDeck(): void {
+		const empty = this.images.length === 0 && !this.fileCtx;
+		this.deckEl.toggleClass("is-empty", empty);
 	}
 
 	/** 上次没执行完的写操作：手机上 App 被系统杀掉也能接着用 */
@@ -292,6 +376,8 @@ export class AgentModal extends Modal {
 		this.badgeEl.setText(turns > 1 ? F.turnsHint(turns) : "");
 		this.badgeEl.toggleClass("is-empty", turns <= 1);
 		this.newChatBtn.toggleClass("is-hidden", !this.state);
+		// 已经聊过就收起示例芯片，把注意力留给工作区
+		this.chipsEl?.toggleClass("is-hidden", turns > 0);
 		this.inputEl.placeholder = this.state ? s("amPlaceholderNext") : s("amPlaceholder");
 		if (!this.busy) this.runBtn.setText(this.state ? s("amSend") : s("amRun"));
 	}
@@ -317,6 +403,12 @@ export class AgentModal extends Modal {
 		this.stepsHead.setText("");
 		this.stepCount = 0;
 		this.inputEl.value = "";
+		// 没写进任何笔记的暂存图跟着对话一起丢掉，Vault 里本来就还没有它们
+		if (!this.pending.length) {
+			releaseShots(this.images.map((image) => image.token).filter((token): token is string => !!token));
+			this.images = [];
+			this.renderShots();
+		}
 		this.autoGrow();
 		this.syncHead();
 		// 待确认的写操作是真实排好的，开新对话不等于丢弃它们
@@ -351,8 +443,9 @@ export class AgentModal extends Modal {
 			if (!ready) return;
 			this.images.push(ready);
 			this.renderShots();
-			// 没存进库就没有路径，模型没法在笔记里引用它 —— 先说清楚
-			if (!ready.savedPath && !this.shotHinted) {
+			// 图只在内存里等着：先说清楚它还没进库，写进哪篇笔记才归到哪
+			if (ready.token) new Notice(F.shotStaged(this.images.length), 4000);
+			if (!this.plugin.settings.shotToNote && !this.shotHinted) {
 				this.shotHinted = true;
 				new Notice(F.shotOffHint(), 9000);
 			}
@@ -379,6 +472,11 @@ export class AgentModal extends Modal {
 			});
 			thumb.setAttribute("title", s("cropRedo"));
 			thumb.addEventListener("click", () => void this.recrop(index));
+			if (img.token) {
+				// 「待归档」：用户一眼能看出这张图还没落到任何笔记里
+				const tag = cell.createSpan({ cls: "dsv-shot-tag", text: isEn() ? "staged" : "待归档" });
+				tag.setAttribute("title", isEn() ? "Archived with whichever note you finally write" : "随最终写入的笔记自动归类");
+			}
 			const del = cell.createEl("button", { cls: "dsv-shot-x", text: "×" });
 			del.setAttribute("aria-label", s("amClose"));
 			del.addEventListener("click", () => {
@@ -386,6 +484,7 @@ export class AgentModal extends Modal {
 				this.renderShots();
 			});
 		});
+		this.syncDeck();
 	}
 
 	/** 点缩略图重开框选：以未裁的原图为底，反复改也不会越裁越糊 */
@@ -395,7 +494,8 @@ export class AgentModal extends Modal {
 		const base = current.original ?? current.dataUrl;
 		const choice = await openCropSheet(base, current.crop ?? FULL_RECT, this.plugin.settings.shotToNote);
 		if (!choice) return;
-		this.images[index] = await replaceShot(this.app, await cropImage(base, choice.rect, current));
+		// 暂存池里换掉同一张，占位符不变；磁盘上还没有它，不用改文件
+		this.images[index] = updateStaged(await cropImage(base, choice.rect, current));
 		this.renderShots();
 	}
 
@@ -407,18 +507,28 @@ export class AgentModal extends Modal {
 		this.busy = busy;
 		// 跑的时候按钮变成「暂停」：随时能按，按了就等这一轮跑完停下，状态全留着
 		this.runBtn.disabled = false;
-		this.runBtn.setText(busy ? (this.paused ? "正在暂停…" : "暂停") : label ?? (this.state ? s("amSend") : s("amRun")));
+		this.runBtn.setText(
+			busy ? (this.paused ? (isEn() ? "Pausing…" : "正在暂停…") : isEn() ? "Pause" : "暂停") : label ?? (this.state ? s("amSend") : s("amRun"))
+		);
 		this.runBtn.toggleClass("is-pause", busy);
 		if (busy) this.paused = false;
 		for (const btn of this.shotBtns) btn.disabled = busy;
 		this.modalEl.toggleClass("is-busy", busy);
+		// 后台状态灯 + 悬浮球外圈：跑动时有脉冲，不用点开弹窗也知道在干活
+		this.statusDotEl.toggleClass("is-running", busy);
+		this.statusDotEl.toggleClass("is-idle", !busy);
+		this.statusDotEl.setAttribute(
+			"title",
+			busy ? (isEn() ? "Working…" : "正在跑…") : isEn() ? "No background task" : "当前没有后台任务"
+		);
+		this.plugin.setFabRunning(busy);
 	}
 
 	private startTimer(): void {
 		this.stopTimer();
 		this.recTimer = window.setInterval(() => {
 			const seconds = Math.floor(this.recorder?.elapsedSeconds ?? 0);
-			this.recBtn?.setText(F.recElapsed(seconds));
+			this.recText(F.recElapsed(seconds));
 			if (seconds >= MAX_RECORD_SECONDS) void this.finishRecording();
 		}, 250);
 	}
@@ -439,15 +549,15 @@ export class AgentModal extends Modal {
 		this.recorder = new WavRecorder();
 		try {
 			await this.recorder.start({ maxSeconds: MAX_RECORD_SECONDS });
-			this.recBtn?.setText(F.recElapsed(0));
+			this.recText(F.recElapsed(0));
 			this.recBtn?.addClass("is-recording");
-			this.recHint?.setText(s("vmRecording"));
+			this.showRecHint(s("vmRecording"));
 			this.startTimer();
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			this.recorder = null;
 			new Notice(F.micFail(msg), 8000);
-			this.recHint?.setText(F.micFailHint());
+			this.showRecHint(F.micFailHint());
 		}
 	}
 
@@ -456,7 +566,8 @@ export class AgentModal extends Modal {
 		if (!recorder || this.transcribing) return;
 		this.stopTimer();
 		this.transcribing = true;
-		this.recBtn?.setText(s("vmTranscribing"));
+		this.recText(s("vmTranscribing"));
+		this.hideRecHint();
 		this.recBtn?.removeClass("is-recording");
 		if (this.recBtn) this.recBtn.disabled = true;
 
@@ -468,17 +579,17 @@ export class AgentModal extends Modal {
 			this.inputEl.value = existing ? `${existing}\n${text}` : text;
 			this.autoGrow();
 			this.inputEl.focus();
-			this.recHint?.setText(s("vmTranscribed"));
+			this.showRecHint(s("vmTranscribed"), 3200);
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			this.recorder = null;
 			new Notice(msg, 8000);
-			this.recHint?.setText(msg);
+			this.showRecHint(msg);
 		} finally {
 			this.transcribing = false;
 			if (this.recBtn) {
 				this.recBtn.disabled = false;
-				this.recBtn.setText(s("vmStart"));
+				this.recText(s("vmStart"));
 				this.recBtn.removeClass("is-recording");
 			}
 		}
@@ -520,18 +631,14 @@ export class AgentModal extends Modal {
 				this.queue.push(queued);
 				this.inputEl.value = "";
 				this.autoGrow();
-				new Notice(`已排队（${this.queue.length} 条），这轮跑完就接着发`);
+				new Notice(isEn() ? `Queued (${this.queue.length}) — sent when this round ends` : `已排队（${this.queue.length} 条），这轮跑完就接着发`);
 			}
 			return;
 		}
 		const typed = this.inputEl.value.trim();
 		// 只拍了图、没说要求：给它一个稳妥的默认动作
-		const filePart = this.fileCtx
-			? `【附件：${this.fileCtx.name}】\n${this.fileCtx.text}`
-			: "";
-		const instruction = [typed || (this.images.length ? s("amPhotoOnly") : ""), filePart]
-			.filter((x) => !!x)
-			.join("\n\n");
+		const filePart = this.fileCtx ? `【附件：${this.fileCtx.name}】\n${this.fileCtx.text}` : "";
+		const instruction = [typed || (this.images.length ? s("amPhotoOnly") : ""), filePart].filter((x) => !!x).join("\n\n");
 		if (!instruction) {
 			new Notice(s("amEmpty"));
 			this.inputEl.focus();
@@ -550,7 +657,8 @@ export class AgentModal extends Modal {
 
 		try {
 			const images = this.images.map((img) => img.dataUrl);
-			const shots = this.images.map((img) => img.savedPath).filter((p): p is string => !!p);
+			// 图片此刻只在内存里，交给模型的是占位符；落盘时再换成真实路径
+			const shots = this.images.map((img) => img.token).filter((token): token is string => !!token);
 			const onStep = (step: AgentStep): void => this.addStep(step);
 			const hooks = {
 				shouldStop: () => this.paused,
@@ -560,7 +668,7 @@ export class AgentModal extends Modal {
 					void this.plugin.persistSession(next);
 				},
 			};
-			// 当前功能（学 / 文 / 帐）合成的提示词块：基座 + 用户的补充
+			// 当前功能（学 / 文 / 帐 …）合成的提示词块：基座 + 用户的补充
 			const skill = getSkill(this.plugin.settings.currentSkillId);
 			const skillBlock = buildSkillPrompt(skill, this.plugin.settings.skillMine?.[skill.id]);
 			// 已经在对话里就接着说（上文都在），没有才新开一段
@@ -592,7 +700,7 @@ export class AgentModal extends Modal {
 			this.setBusy(false);
 			if (this.paused) {
 				this.paused = false;
-				new Notice("已暂停，接着说的话会从断点往下跑…");
+				new Notice(isEn() ? "Paused — your next message continues from here" : "已暂停，接着说的话会从断点往下跑…");
 			}
 			const next = this.queue.shift();
 			if (next) {
@@ -650,7 +758,7 @@ export class AgentModal extends Modal {
 			this.setBusy(false);
 			if (this.paused) {
 				this.paused = false;
-				new Notice("已暂停，接着说的话会从断点往下跑…");
+				new Notice(isEn() ? "Paused — your next message continues from here" : "已暂停，接着说的话会从断点往下跑…");
 			}
 			const next = this.queue.shift();
 			if (next) {
@@ -681,6 +789,49 @@ export class AgentModal extends Modal {
 		return (this.threadEl?.lastElementChild as HTMLElement | undefined) ?? null;
 	}
 
+	/**
+	 * 回答区：先用 Obsidian 官方的 MarkdownRenderer 渲染成原生富文本
+	 * （标题、表格、Callout、Mermaid、公式、双链都能点），旁边留一个「源码」开关。
+	 * 渲染不可用（老版本 / 测试桩）时退回纯文本，不让整条链路挂掉。
+	 */
+	private renderReply(host: HTMLElement, markdown: string): void {
+		host.empty();
+		host.addClass("is-md");
+		const rendered = host.createDiv({ cls: "dsv-md" });
+		const source = host.createEl("pre", { cls: "dsv-md-src" });
+		source.setText(markdown);
+		source.addClass("is-hidden");
+
+		let renderedOk = false;
+		try {
+			const api = MarkdownRenderer as unknown as
+				| { render?: (app: App, md: string, el: HTMLElement, path: string, comp: unknown) => Promise<void> }
+				| undefined;
+			if (api && typeof api.render === "function") {
+				renderedOk = true;
+				void api
+					.render(this.app, markdown, rendered, this.ctx.file?.path ?? "", this.plugin)
+					.catch(() => {
+						rendered.empty();
+						rendered.setText(markdown);
+					});
+			}
+		} catch {
+			renderedOk = false;
+		}
+		if (!renderedOk) rendered.setText(markdown);
+
+		const bar = host.createDiv({ cls: "dsv-md-bar" });
+		const toggle = bar.createEl("button", { cls: "dsv-md-toggle", text: isEn() ? "Markdown" : "源码" });
+		toggle.addEventListener("click", () => {
+			const showSource = source.hasClass("is-hidden");
+			source.toggleClass("is-hidden", !showSource);
+			rendered.toggleClass("is-hidden", showSource);
+			toggle.toggleClass("is-source", showSource);
+			toggle.setText(showSource ? (isEn() ? "Back to layout" : "返回排版") : isEn() ? "Markdown" : "源码");
+		});
+	}
+
 	/** 对话流追加一轮：你说的话 + 它答的话；早于 6 轮的收起，手机上不至于翻半天 */
 	private renderTurn(
 		ask: string | null,
@@ -699,7 +850,7 @@ export class AgentModal extends Modal {
 			row.createSpan({ cls: "dsv-ask-label", text: F.you() });
 			row.createSpan({ cls: "dsv-ask-text", text: ask });
 		}
-		turn.createDiv({ cls: "dsv-reply", text: reply });
+		this.renderReply(turn.createDiv({ cls: "dsv-reply" }), reply);
 		if (usage && model && !isEmptyUsage(usage)) {
 			turn.createDiv({ cls: "dsv-usage", text: this.usageText(usage, model) });
 		}
@@ -720,7 +871,7 @@ export class AgentModal extends Modal {
 		this.clearActions();
 		if (turn) {
 			const body = turn.querySelector<HTMLElement>(".dsv-reply");
-			if (body) body.setText(reply);
+			if (body) this.renderReply(body, reply);
 			turn.querySelector(".dsv-usage")?.remove();
 			if (usage && model && !isEmptyUsage(usage)) {
 				turn.createDiv({ cls: "dsv-usage", text: this.usageText(usage, model) });
@@ -780,7 +931,18 @@ export class AgentModal extends Modal {
 		btn.setText(s("amCommitting"));
 		try {
 			const count = this.pending.length;
-			const done = await commitAgent(this.app, this.pending);
+			// 图片在这里才真正归档：新建笔记进新笔记的 assets，老笔记一个字节都不碰
+			const tokens = Array.from(
+				new Set(
+					this.pending
+						.filter((op): op is Extract<PendingOp, { kind: "write" }> => op.kind === "write")
+						.flatMap((op) => op.images ?? [])
+				)
+			);
+			const done = await commitAgent(this.app, this.pending, {
+				attachmentMode: this.plugin.settings.attachmentMode,
+			});
+			releaseShots(tokens);
 			new Notice(done.length ? F.doneNotice(done[0]) : s("toastApplied"), 6000);
 			this.pending = [];
 			// 执行完不清空对话：上文还在，下一句可以直接说「再把标题改一下」
@@ -792,6 +954,7 @@ export class AgentModal extends Modal {
 				label: F.appliedOps(done.length),
 				ok: true,
 			});
+			this.plugin.flashFabDone();
 			// 手机上连着做事：执行完不关窗，清空输入等着下一句
 			this.renderTurn(null, F.appliedContinue(done.length), [], "done");
 			this.inputEl.value = "";
@@ -805,4 +968,3 @@ export class AgentModal extends Modal {
 		}
 	}
 }
-

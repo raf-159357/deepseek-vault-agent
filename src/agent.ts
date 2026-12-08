@@ -2,7 +2,7 @@ import type { App } from "obsidian";
 import { chatWithTools, resolveModel } from "./deepseek";
 import { errorText, type DeepSeekVoiceSettings } from "./settings";
 import { formatHits, readUrl, webSearch, extractUrls } from "./web";
-import { applyOps, formatList, formatMatches, listFolder, readNote, safePath, searchNotes } from "./vault-tools";
+import { applyOps, formatList, formatMatches, listFolder, readNote, safePath, searchNotes, type ApplyOptions } from "./vault-tools";
 import type {
 	AgentRunResult,
 	AgentState,
@@ -20,12 +20,8 @@ import { addUsage, EMPTY_USAGE } from "./usage";
 
 /** 一次准备太多写操作，用户在手机上翻都翻不过来 */
 const MAX_PENDING = 24;
-/** 步数硬上限，设置里最多也只能拉到这个数 */
-const MAX_STEPS = AGENT_STEP_LIMIT;
 /** 不设步数上限时的兜底，防止模型自己绕圈把额度烧光 */
 const SOFT_MAX_STEPS = 200;
-/** 单次运行的墙钟上限：手机息屏/切后台容易被打断，超时就停下来等用户点继续 */
-const TIME_LIMIT_MS = 8 * 60 * 1000;
 /** 这几个只读、彼此不影响，可以并发跑 */
 const READ_TOOLS = new Set(["search_notes", "list_folder", "read_note", "read_url", "web_search"]);
 /**
@@ -204,7 +200,8 @@ async function runTool(
 	settings: DeepSeekVoiceSettings,
 	name: string,
 	args: Record<string, unknown>,
-	pending: PendingOp[]
+	pending: PendingOp[],
+	shotTokens: string[] = []
 ): Promise<ToolOutcome> {
 	switch (name) {
 		case "search_notes": {
@@ -245,7 +242,9 @@ async function runTool(
 			const mode: WriteMode = rawMode === "append" || rawMode === "overwrite" || rawMode === "create" ? rawMode : "create";
 			const content = asString(args.content) ?? "";
 			if (!content.trim()) throw new Error("content 是空的，没有可写的内容。");
-			const op: PendingOp = { kind: "write", path, mode, content };
+			// 这一轮带的图挂着一起排队：确认写入时才归档，图片落在目标笔记的 assets 下
+			const images = shotTokens.length ? [...shotTokens] : undefined;
+			const op: PendingOp = { kind: "write", path, mode, content, images };
 			pending.push(op);
 			return {
 				text: `已加入待确认队列（队列共 ${pending.length} 条，尚未写入磁盘）。`,
@@ -356,7 +355,7 @@ async function execCall(
 	}
 
 	try {
-		const outcome = await runTool(app, settings, name, args, state.pending);
+		const outcome = await runTool(app, settings, name, args, state.pending, state.shotTokens ?? []);
 		return { text: outcome.text, label: outcome.label, ok: true };
 	} catch (err) {
 		return {
@@ -404,7 +403,8 @@ async function runLoop(
 	const tools = buildTools(settings);
 	// 步数不再是「跑几轮就断」的硬闸：0 表示不设限，只在 SOFT_MAX 处兜底防跑飞
 	const configured = Number(settings.agentMaxSteps);
-	const maxSteps = !configured || configured <= 0 ? SOFT_MAX_STEPS : Math.min(SOFT_MAX_STEPS, configured);
+	// 但也不能让人把上限配到超出滑块范围：AGENT_STEP_LIMIT 是硬顶
+	const maxSteps = !configured || configured <= 0 ? SOFT_MAX_STEPS : Math.min(AGENT_STEP_LIMIT, configured);
 	const model = resolveModel(settings.model, state.hasImages);
 	// 单次时长同样可关：0 = 不限，靠用户随时暂停
 	const limitMin = Number(settings.agentTimeLimitMin) || 0;
@@ -487,11 +487,12 @@ function turnContent(
 	const noteLine = ctx.file
 		? F.line(`【当前笔记：${ctx.file.path}】`, `[current note: ${ctx.file.path}]`)
 		: F.line("【当前笔记：没有打开任何笔记】", "[current note: none open]");
-	// 图片是存进库的文件，模型必须知道路径才能用 ![[…]] 引用；否则它只会写「这里有一张图」
+	// 图片此刻还只在内存里：正文用占位符标位置，确认写入时才归档成真实路径
+	const shotRefs = shots.map((ref) => `![[${ref}]]`).join("、");
 	const shotLine = shots.length
 		? F.line(
-				`【这次带的 ${shots.length} 张图已经存进库里：${shots.join("、")}。写笔记时要按需用 ![[${shots[0]}]] 这样的完整路径把图嵌进正文，不要只写「这里有一张图」】`,
-				`[The ${shots.length} attached image(s) are already saved in the vault: ${shots.join(", ")}. Embed them in the note with ![[<path>]] exactly as given — never just say an image exists.]`
+				`【这次带的 ${shots.length} 张图用占位符落位：${shotRefs}。写笔记正文时把对应占位符放在想插图的位置（就照这个写法），确认写入时会自动换成真实路径，并把图归档到这篇笔记的 assets/年-月/ 下；某张图用不上就别写它的占位符】`,
+				`[The ${shots.length} attached image(s) are addressed by placeholders: ${shotRefs}. Put a placeholder exactly where the image belongs in the note; on confirm it is replaced with the real vault path and the file is archived under this note's assets/YYYY-MM/. Omit any image you do not use.]`
 		  )
 		: "";
 	const queueLine = pending.length
@@ -551,6 +552,7 @@ export async function runAgent(
 		usage: { ...EMPTY_USAGE },
 		seen: new Set<string>(),
 		turns: 1,
+		shotTokens: (options.shots ?? []).slice(),
 	};
 	return runLoop(app, settings, state, options);
 }
@@ -591,6 +593,8 @@ export async function followUpAgent(
 	// 新一轮重新允许读同样的笔记 / 搜同样的词：上一轮的结果可能已经过时
 	state.seen = new Set<string>();
 	state.turns = (state.turns ?? 1) + 1;
+	// 图片占位符只跟这一轮走，别把上一轮的图又挂到这次写入上
+	state.shotTokens = (options.shots ?? []).slice();
 	if (images.length) state.hasImages = true;
 	trimHistory(state);
 
@@ -609,9 +613,9 @@ export async function continueAgent(
 
 
 /** 用户点了「执行」之后，真正落盘 */
-export async function commitAgent(app: App, pending: PendingOp[]): Promise<string[]> {
+export async function commitAgent(app: App, pending: PendingOp[], options: ApplyOptions = {}): Promise<string[]> {
 	if (!pending.length) return [];
-	return applyOps(app, pending);
+	return applyOps(app, pending, options);
 }
 
 export { extractUrls };

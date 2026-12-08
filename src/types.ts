@@ -60,7 +60,14 @@ export type AgentMessage =
 
 /** 需要在用户确认后才真正落盘的写操作 */
 export type PendingOp =
-	| { kind: "write"; path: string; mode: "create" | "append" | "overwrite"; content: string }
+	| {
+			kind: "write";
+			path: string;
+			mode: "create" | "append" | "overwrite";
+			content: string;
+			/** 这一轮带的图（暂存池里的 shot-N）。落盘时才归档并替换正文占位符 */
+			images?: string[];
+	  }
 	| { kind: "folder"; path: string }
 	| { kind: "move"; from: string; to: string }
 	| { kind: "delete"; path: string };
@@ -92,6 +99,8 @@ export interface AgentState {
 	stopReason?: StopReason;
 	/** 这段会话用的技能块，恢复时一起带回来 */
 	skillBlock?: string;
+	/** 这一轮带的图片占位符（shot-N），写笔记落盘时用来替换成真实路径 */
+	shotTokens?: string[];
 }
 
 /** 从相机或相册拿到、已经压好尺寸的图片 */
@@ -107,6 +116,8 @@ export interface PickedImage {
 	crop?: CropRect;
 	/** 存进库之后的路径；有它模型才能在写笔记时用 ![[…]] 引用这张图 */
 	savedPath?: string;
+	/** 暂存池里的占位符（shot-N）：落盘前图片只在内存里，正文先引用它 */
+	token?: string;
 }
 
 /** 框选范围，按图片宽高归一化到 0–1，换设备、换缩放都不受影响 */

@@ -1,11 +1,15 @@
 import esbuild from "esbuild";
 import process from "process";
+import { readFileSync } from "node:fs";
 
 const prod = process.argv[2] === "production";
 
 const banner = `/*
 DeepSeek Vault Agent — built ${new Date().toISOString()}
 MIT · https://github.com/raf-159357/deepseek-vault-agent
+
+fflate:
+${readFileSync(new URL("./node_modules/fflate/LICENSE", import.meta.url), "utf8")}
 */`;
 
 const context = await esbuild.context({

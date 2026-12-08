@@ -201,11 +201,24 @@ const S = {
 		zh: "拍完先在图上拖出要保留的部分 —— 比如只留投影上那页 PPT，把周围的教室裁掉。框外的内容不会发给模型。",
 		en: "After a photo is taken, drag a frame around what you want — the slide on the projector, not the classroom around it. Nothing outside the frame is sent to the model.",
 	},
-	setShotSaveName: { zh: "框完存进笔记", en: "Save the framed photo into the note" },
+	setShotSaveName: { zh: "图片随笔记归档", en: "Archive photos with the note" },
 	setShotSaveDesc: {
-		zh: "把裁好的图存成附件，并在光标处插入 ![[…]]。用的是 Obsidian 自己的附件目录设置。",
-		en: "Stores the cropped image as an attachment and inserts ![[…]] at the cursor, using your Obsidian attachment folder setting.",
+		zh: "选图时只暂存，确认写入的那一刻才落盘：图归档到目标笔记的 assets/年-月/ 下，正文里的占位符自动换成真实路径。新建笔记不会再往当前打开的老笔记里插图。",
+		en: "Photos are staged while you pick them and only written on confirm: archived under the target note's assets/YYYY-MM/, with placeholders replaced by the real path. Creating a note no longer touches the note you have open.",
 	},
+	setAttachName: { zh: "图片归档位置", en: "Where photos are archived" },
+	setAttachDesc: {
+		zh: "「按笔记 assets 分目录」把图收到 {笔记目录}/assets/年-月/，同一篇笔记的图聚在一起；「跟随 Obsidian 附件设置」则完全照你库里原有的附件目录规则走。",
+		en: "“Note assets folder” puts images under {note folder}/assets/YYYY-MM/. “Follow Obsidian” uses your vault's own attachment folder rules.",
+	},
+	setAttachSkill: { zh: "按笔记 assets 分目录（推荐）", en: "Note assets folder (recommended)" },
+	setAttachObsidian: { zh: "跟随 Obsidian 附件设置", en: "Follow Obsidian attachment settings" },
+	setSnippetName: { zh: "手帐 / 科研排版增强", en: "Editorial look for journal & papers" },
+	setSnippetDesc: {
+		zh: "把暖纸微纹、1.78 中文行高、柔和 Callout 卡片和拍立得相框写成一份 CSS 片段，复制到 snippets 目录。之后到「外观 → CSS 代码片段」里打开它即可，随时可以改或删。",
+		en: "Writes a CSS snippet with warm paper texture, 1.78 line height, softer callouts and polaroid frames into your snippets folder. Enable it under Appearance → CSS snippets; edit or delete it any time.",
+	},
+	setSnippetBtn: { zh: "复制排版增强 CSS", en: "Copy the CSS snippet" },
 	setModeDesc: { zh: "从命令或 URI 触发时用的默认落点。", en: "Where a command or URI puts the text by default." },
 	setModeAppend: { zh: "追加到当前笔记末尾", en: "Append to the current note" },
 	setModeRewrite: { zh: "改写当前笔记全文", en: "Rewrite the whole note" },
@@ -246,8 +259,8 @@ const S = {
 	},
 	setStatsName: { zh: "用量与缓存", en: "Usage and cache" },
 	setStatsDesc: {
-		zh: "插件自己记的账：发了多少次请求、输入里有多少命中了缓存、大约花了多少。只存在本地，不上传。",
-		en: "A local tally: how many requests went out, how much input hit the cache, what it roughly cost. Stored on this device only.",
+		zh: "本地记录请求次数和接口返回的缓存用量。费用以服务商账单为准。",
+		en: "Local request count and cache usage reported by the API. Check the provider bill for costs.",
 	},
 	statsReset: { zh: "清零", en: "Reset" },
 	statsCleared: { zh: "已清零", en: "Cleared" },
@@ -370,8 +383,23 @@ export const F = {
 			: "图片没存进库，这次 AI 能看到它，但没办法在笔记里引用。检查一下附件目录设置。",
 	shotOffHint: (): string =>
 		lang === "en"
-			? "Saving is off, so this photo is sent to the model only and cannot be embedded in a note. Turn on “Save the framed photo into the note” in settings."
-			: "「框完存进笔记」是关着的：这张图只发给了模型，没法在笔记里引用。想让它写进笔记，请在设置里打开这一项。",
+			? "Archiving is off, so this photo is sent to the model only and cannot be embedded in a note. Turn on “Archive photos with the note” in settings."
+			: "「图片随笔记归档」是关着的：这张图只发给了模型，不会进库。想让它写进笔记，请在设置里打开这一项。",
+	shotStaged: (n: number): string =>
+		lang === "en"
+			? `${n} photo${n === 1 ? "" : "s"} staged · archived into whichever note you finally write, nothing touched yet`
+			: `${n} 张图待归档 · 随最终写入的笔记自动归类，现在还没动过任何笔记`,
+	shotArchived: (n: number): string =>
+		lang === "en"
+			? `Archived ${n} image${n === 1 ? "" : "s"} into this note's assets folder.`
+			: `已归档 ${n} 张图到这篇笔记的 assets 目录。`,
+	shotLost: (n: number): string =>
+		lang === "en"
+			? `${n} placeholder(s) no longer have an image (the app was restarted) — removed from the text.`
+			: `有 ${n} 张图已经不在暂存里了（App 重启过），已从正文里去掉对应占位符。`,
+	snippetDone: (path: string): string =>
+		lang === "en" ? `Written to ${path} — enable it under Appearance → CSS snippets.` : `已写入 ${path}，到「外观 → CSS 代码片段」里打开它即可。`,
+	snippetFail: (msg: string): string => (lang === "en" ? `Could not write the snippet: ${msg}` : `写不进 snippets 目录：${msg}`),
 	shotNoNote: (): string =>
 		lang === "en"
 			? "No note is open, so the photo was only sent to the model — nothing was saved."
@@ -391,18 +419,22 @@ export const F = {
 
 	// —— 用量与缓存 ——
 	statsSummary: (req: number, rate: number, cost: string, saved: string): string => {
+		void cost;
+		void saved;
 		if (lang === "en") {
-			return `${req} request${req === 1 ? "" : "s"} · cache hit ${rate}% of input · ≈$${cost} spent · $${saved} saved`;
+			return `${req} request${req === 1 ? "" : "s"} · cache hit ${rate}% of input · see provider billing for cost`;
 		}
-		return `共 ${req} 次请求 · 输入命中缓存 ${rate}% · 花费约 $${cost} · 省下 $${saved}`;
+		return `共 ${req} 次请求 · 输入命中缓存 ${rate}% · 费用以服务商账单为准`;
 	},
 	usageLine: (hit: number, miss: number, out: number, cost: string, saved: string): string => {
+		void cost;
+		void saved;
 		const total = hit + miss;
 		const rate = total > 0 ? Math.round((hit / total) * 100) : 0;
 		const k = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : `${n}`);
 		return lang === "en"
-			? `Cache ${rate}% · ${k(hit)} reused + ${k(miss)} new · ${k(out)} out · ≈$${cost} · saved $${saved}`
-			: `缓存 ${rate}% · 复用 ${k(hit)} + 新增 ${k(miss)} tok · 输出 ${k(out)} · 约 $${cost} · 省 $${saved}`;
+			? `Cache ${rate}% · ${k(hit)} reused + ${k(miss)} new · ${k(out)} out`
+			: `缓存 ${rate}% · 复用 ${k(hit)} + 新增 ${k(miss)} tok · 输出 ${k(out)}`;
 	},
 	restored: (n: number): string =>
 		lang === "en"
