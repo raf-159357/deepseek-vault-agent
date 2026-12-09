@@ -997,9 +997,7 @@ export class NotebookModal extends Modal {
 		let model = this.plugin.settings.model;
 		if (this.modelSelect && this.modelSelect.value !== "current") {
 			model = this.isOfficialEndpoint()
-				? this.modelSelect.value === "flash"
-					? "deepseek-flash"
-					: "deepseek-v4-pro"
+				? this.modelSelect.value === "flash" ? "deepseek-flash" : "deepseek-v4-pro"
 				: this.gatewayModel.value.trim();
 			if (!model) {
 				new Notice("请填写该网关支持的模型 ID");

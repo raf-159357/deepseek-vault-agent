@@ -1,12 +1,11 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **1.0.5**
+Everything needed to submit version **1.0.6**
 
-- **Whole-PPT study notes use a dedicated courseware prompt**: each point keeps its slide page reference (e.g. P.14), output covers core concepts, key mechanisms/numbers and common pitfalls, and images that were not OCR'd are marked "contains figure — verify" instead of guessed. 429/5xx responses wait 2.5 s and retry once.
-- **Notebook Studio answers questions from quiz-style material**: the prompt moved from "only the source" to "prefer the source" and gained an explicit answering path — restore the question stem with its source number, then give the answer and per-item reasoning labelled "reference analysis". Citation numbers are now required only for text actually quoted from the source.
-- **Thinking Framework Extraction gained a paper/DOI expert-review path**: identify the sub-field, propose 2–3 candidate scholars and wait for the user to choose, then research that scholar's first-hand public material into `思维顾问/{专家名}-视角.md` and review the original work against it.
-- **Background job snapshot write fix**: the target directory is created before writing, so the first snapshot no longer fails when the plugin folder does not exist yet.
-- **PDF text extraction and PPTX parsing hardened**: trailing spaces and long blank-line runs are collapsed; PPTX entry matching is case-insensitive and a new `skipMedia` option reads text structure without decoding images.
+- **Notebook Studio UI rebuilt in Editorial Craft v2**: three segmented pill tabs (`Deck` / `Grounded Q&A` / `Studio`), 2×3 bespoke monochrome SVG card grid, full-modal drag-and-drop, grouped source cards, and sticky `Save as note` + cache-hit footer (Light & Dark themes).
+- **Scanned / Exam PDF batch OCR & one-click exam solver**: detects low-text/scanned PDF pages, runs batch Vision OCR with stop/retry (auto-selecting `deepseek-flash` on the official endpoint), and connects directly to the exam-solving workflow.
+- **Reliable >12-slide PPTX background chunking**: `skipMedia: true` prevents embedded-image memory/expansion crashes, each deck displays a single grouped card with a progress bar, and Studio auto-routes oversized (>40k-char) PPTX decks into the background queue.
+- Includes all **1.0.5** parser, prompt, background snapshot directory creation, and Thinking Framework DOI expert-review improvements.
 
 **0.7.2**
 
