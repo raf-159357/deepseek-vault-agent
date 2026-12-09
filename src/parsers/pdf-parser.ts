@@ -39,7 +39,15 @@ export async function parsePdf(input: ArrayBuffer | Uint8Array): Promise<PdfExtr
 			try {
 				const content = await proxy.getTextContent();
 				if (!Array.isArray(content.items)) throw new Error(`PDF 第 ${page} 页文本结构无效`);
-				const text = content.items.map((item) => `${typeof item.str === "string" ? item.str : ""}${item.hasEOL === true ? "\n" : ""}`).join("").trim();
+				const text = content.items
+					.map((item) => {
+						const str = typeof item.str === "string" ? item.str : "";
+						return item.hasEOL === true ? `${str}\n` : str;
+					})
+					.join("")
+					.replace(/[ \t]+\n/g, "\n")
+					.replace(/\n{3,}/g, "\n\n")
+					.trim();
 				total += text.length;
 				if (total > MAX_TEXT_CHARS) throw new Error("PDF 可提取文本超过 200 万字符限制");
 				pages.push({ page, text });

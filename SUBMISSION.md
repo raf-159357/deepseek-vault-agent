@@ -1,12 +1,12 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **1.0.4**
+Everything needed to submit version **1.0.5**
 
-- **Mobile Notebook Studio file picker fixed**: Switched local file picking to the body-mounted `dsv-file-input` pattern proven on iOS/Android, removed the `.md` extension `accept` filter on mobile that broke Android WebView `onShowFileChooser`, and added extension + MIME + ZIP/PDF magic-byte detection (`WholePptModal` hardened as well).
-- **Direct Vault PPTX / PDF picker**: Notebook Studio now lists and reads `.pptx`, `.pdf`, `.md`, `.txt`, and `.csv` files directly from the vault via `vault.readBinary()`, bypassing mobile WebView file-picker quirks completely.
-- **"Add current note" fixed on mobile**: Captures the active note before opening `NotebookModal` (including when opened from `AgentModal`) with multi-level fallback and immediate inline status feedback.
-- **Android modal visibility safeguard**: Extended `revealModal()` and `.dsv-studio-modal.dsv-nofx` to `NotebookModal` and `WholePptModal`.
-- **Open-source notices**: Added MIT attribution and license text in `THIRD-PARTY-NOTICES.md` and READMEs acknowledging `alchaincyf/nuwa-skill` as inspiration for the lightweight Thinking Framework Extraction skill.
+- **Whole-PPT study notes use a dedicated courseware prompt**: each point keeps its slide page reference (e.g. P.14), output covers core concepts, key mechanisms/numbers and common pitfalls, and images that were not OCR'd are marked "contains figure — verify" instead of guessed. 429/5xx responses wait 2.5 s and retry once.
+- **Notebook Studio answers questions from quiz-style material**: the prompt moved from "only the source" to "prefer the source" and gained an explicit answering path — restore the question stem with its source number, then give the answer and per-item reasoning labelled "reference analysis". Citation numbers are now required only for text actually quoted from the source.
+- **Thinking Framework Extraction gained a paper/DOI expert-review path**: identify the sub-field, propose 2–3 candidate scholars and wait for the user to choose, then research that scholar's first-hand public material into `思维顾问/{专家名}-视角.md` and review the original work against it.
+- **Background job snapshot write fix**: the target directory is created before writing, so the first snapshot no longer fails when the plugin folder does not exist yet.
+- **PDF text extraction and PPTX parsing hardened**: trailing spaces and long blank-line runs are collapsed; PPTX entry matching is case-insensitive and a new `skipMedia` option reads text structure without decoding images.
 
 **0.7.2**
 

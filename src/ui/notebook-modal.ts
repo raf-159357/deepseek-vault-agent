@@ -6,34 +6,98 @@ import { chunkPptxSlides, parsePptx, type PptxSlide } from "../parsers/pptx-pars
 import { parsePdf } from "../parsers/pdf-parser";
 import { renderPdfPageImage } from "../parsers/pdf-page-image";
 import { runVisionOcr } from "../parsers/vision-ocr";
+import { supportsVision, VISION_MODEL } from "../deepseek";
 import { applyOps } from "../vault-tools";
 import { readUrl } from "../web";
 import type { BackgroundJob } from "../jobs/job-manager";
 import { WholePptModal } from "./whole-ppt-modal";
 
 type NotebookResult = Awaited<ReturnType<typeof runNotebook>> | Awaited<ReturnType<typeof runNotebookRetrieval>>;
+type StudioTab = "deck" | "qa" | "studio";
+type IconKey = "study-guide" | "briefing" | "faq" | "timeline" | "mind-map" | "quiz-cards" | "ppt" | "note" | "doi";
+
+interface PptEntry {
+	id: string;
+	name: string;
+	slides: PptxSlide[];
+}
+
+interface PdfEntry {
+	id: string;
+	name: string;
+	bytes: Uint8Array;
+	pages: number;
+	emptyPages: number[];
+	lowTextPages: number[];
+}
+
 interface StudioState {
 	sources: NotebookSource[];
-	files: { name: string; slides: PptxSlide[] }[];
-	pdfs: { name: string; bytes: Uint8Array; pages: number }[];
+	files: PptEntry[];
+	pdfs: PdfEntry[];
 	result: NotebookResult | null;
+	activeTab: StudioTab;
+	activeAction: StudioAction;
+	question: string;
+	studioHint: string;
 	busy: boolean;
+	ocrProgress: string;
+	ocrCancel: boolean;
 	error: string;
 	info: string;
 	counter: number;
 	listeners: Set<() => void>;
 }
+
 const sessions = new WeakMap<DeepSeekVoicePlugin, StudioState>();
 const MAX_SESSION_MEDIA = 48 * 1024 * 1024;
 const SUPPORTED_VAULT_EXTS = new Set(["md", "pptx", "pdf", "txt", "csv"]);
+const EXAM_SOLVE_PROMPT = "请完整读取资料中的所有试题，逐题准确还原题干并标明来源编号，然后结合专业知识给出明确答案与详细逐项解析，整理成结构清晰、可直接用于复习的 Markdown 笔记。";
+
 function session(plugin: DeepSeekVoicePlugin): StudioState {
 	let state = sessions.get(plugin);
 	if (!state) {
-		state = { sources: [], files: [], pdfs: [], result: null, busy: false, error: "", info: "", counter: 0, listeners: new Set() };
+		state = {
+			sources: [],
+			files: [],
+			pdfs: [],
+			result: null,
+			activeTab: "deck",
+			activeAction: "study-guide",
+			question: "",
+			studioHint: "",
+			busy: false,
+			ocrProgress: "",
+			ocrCancel: false,
+			error: "",
+			info: "",
+			counter: 0,
+			listeners: new Set(),
+		};
 		sessions.set(plugin, state);
 	}
 	return state;
 }
+
+function notify(state: StudioState): void {
+	for (const listener of state.listeners) listener();
+}
+
+function message(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+function todayStamp(): string {
+	const d = new Date();
+	const mm = String(d.getMonth() + 1).padStart(2, "0");
+	const dd = String(d.getDate()).padStart(2, "0");
+	return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+function safeBaseName(name: string): string {
+	return name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "-").trim() || "资料笔记";
+}
+
 function detectFileKind(name: string, mime: string, bytes: Uint8Array): "pptx" | "pdf" | "text" | null {
 	const ext = name.includes(".") ? name.split(".").pop()?.toLowerCase() ?? "" : "";
 	if (ext === "pptx") return "pptx";
@@ -47,31 +111,146 @@ function detectFileKind(name: string, mime: string, bytes: Uint8Array): "pptx" |
 	if (lowerMime.startsWith("text/") || lowerMime === "application/csv") return "text";
 	return null;
 }
-function notify(state: StudioState): void { for (const listener of state.listeners) listener(); }
-function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
-function destination(raw: string): string {
-	try { const url = new URL(raw); return `${url.origin}${url.pathname}`; } catch { return "无效地址"; }
+
+/** 定制单色线稿 SVG 图标（纯 DOM 构建，无 innerHTML，在节点单测桩环境下自动安全降级） */
+function appendCraftIcon(parent: HTMLElement, key: IconKey, cls = "dsv-st-svg"): void {
+	if (typeof (parent as unknown as { createSvg?: unknown }).createSvg !== "function") return;
+	const svg = parent.createSvg("svg", {
+		cls,
+		attr: {
+			width: "24",
+			height: "24",
+			viewBox: "0 0 24 24",
+			fill: "none",
+			stroke: "currentColor",
+			"stroke-width": "1.6",
+			"stroke-linecap": "round",
+			"stroke-linejoin": "round",
+		},
+	});
+	const path = (d: string) => svg.createSvg("path", { attr: { d } });
+	const circle = (cx: string, cy: string, r: string, fill = false) =>
+		svg.createSvg("circle", { attr: fill ? { cx, cy, r, fill: "currentColor", stroke: "none" } : { cx, cy, r } });
+	const rect = (x: string, y: string, width: string, height: string, rx: string) =>
+		svg.createSvg("rect", { attr: { x, y, width, height, rx } });
+
+	if (key === "study-guide") {
+		path("M12 6.5C10.1 5.1 7.3 4.6 4.1 5.1A1.4 1.4 0 0 0 3 6.5v11.6a1.2 1.2 0 0 0 1.4 1.2c2.9-.4 5.5.1 7.6 1.4");
+		path("M12 6.5c1.9-1.4 4.7-1.9 7.9-1.4A1.4 1.4 0 0 1 21 6.5v11.6a1.2 1.2 0 0 1-1.4 1.2c-2.9-.4-5.5.1-7.6 1.4");
+		path("M12 6.5v14.2");
+		path("M6.1 10.3h3.2");
+		path("M6.1 13.7h2.7");
+		path("M15.1 5.6v6.8l1.6-1.3 1.6 1.3V5.2");
+	} else if (key === "briefing") {
+		path("M6.8 3h7.4L19 7.8v11.4a1.8 1.8 0 0 1-1.8 1.8H6.8A1.8 1.8 0 0 1 5 19.2V4.8A1.8 1.8 0 0 1 6.8 3Z");
+		path("M14.2 3v4.8H19");
+		rect("8", "9.8", "8", "3.2", "1");
+		path("M8 15.8h8");
+		path("M8 18.4h4.8");
+	} else if (key === "faq") {
+		path("M5.4 4h11.2A2.4 2.4 0 0 1 19 6.4v6.4a2.4 2.4 0 0 1-2.4 2.4H9.4L5.6 18.4v-3.2h-.2A2.4 2.4 0 0 1 3 12.8V6.4A2.4 2.4 0 0 1 5.4 4Z");
+		path("M19 10.2h.4a1.8 1.8 0 0 1 1.8 1.8v4.6a1.8 1.8 0 0 1-1.8 1.8h-.6v2.3l-2.6-2.3H12");
+		path("M9.4 8.3a1.75 1.75 0 1 1 2.75 1.45c-.62.42-1.15.8-1.15 1.55");
+		circle("11", "13.2", "0.65", true);
+	} else if (key === "timeline") {
+		circle("12", "5.2", "2.1");
+		circle("12", "12", "2.1");
+		circle("12", "12", "0.65", true);
+		circle("12", "18.8", "2.1");
+		path("M12 7.3v2.6");
+		path("M12 14.1v2.6");
+		path("M14.1 5.2h6.4");
+		path("M16.2 7.8h3.4");
+		path("M9.9 12H3.5");
+		path("M4.4 14.6h3.4");
+		path("M14.1 18.8h6.4");
+	} else if (key === "mind-map") {
+		circle("12", "12", "2.6");
+		circle("5.2", "5.6", "1.9");
+		circle("18.8", "5.6", "1.9");
+		circle("5.2", "18.4", "1.9");
+		circle("18.8", "18.4", "1.9");
+		path("M9.9 10.3C8.5 9.2 7.6 8.3 6.6 7.1");
+		path("M14.1 10.3c1.4-1.1 2.3-2 3.3-3.2");
+		path("M9.9 13.7c-1.4 1.1-2.3 2-3.3 3.2");
+		path("M14.1 13.7c1.4 1.1 2.3 2 3.3 3.2");
+	} else if (key === "quiz-cards") {
+		path("M16.6 8.6V4.8A1.8 1.8 0 0 0 14.8 3H5.8A1.8 1.8 0 0 0 4 4.8v14.4A1.8 1.8 0 0 0 5.8 21h9a1.8 1.8 0 0 0 1.8-1.4");
+		path("M6.9 8.2l1.2 1.2 2.3-2.4");
+		path("M12.1 8.4h2.1");
+		circle("8.1", "13.2", "1");
+		path("M11 13.2h2.2");
+		path("M7.1 17.2h3.6");
+		path("M18.6 10.6a1.45 1.45 0 0 1 2.05 2.05l-5.6 5.6-2.65.6.6-2.65 5.6-5.6Z");
+	} else if (key === "ppt") {
+		path("M3 4.5h18");
+		path("M4.6 4.5h14.8v10.7a1.8 1.8 0 0 1-1.8 1.8H6.4a1.8 1.8 0 0 1-1.8-1.8V4.5Z");
+		path("M12 17v3.6");
+		path("M8.8 20.6h6.4");
+		path("M8.2 13.8v-2.2");
+		path("M12 13.8v-3.8");
+		path("M15.8 13.8V8.4");
+	} else if (key === "doi") {
+		path("M10.7 13.3a3.5 3.5 0 0 0 4.95 0l2.6-2.6a3.5 3.5 0 0 0-4.95-4.95l-1.45 1.45");
+		path("M13.3 10.7a3.5 3.5 0 0 0-4.95 0l-2.6 2.6a3.5 3.5 0 0 0 4.95 4.95l1.45-1.45");
+		path("M6.2 3.4v4.4");
+		path("M4 5.6h4.4");
+	} else {
+		path("M6.8 3h7.4L19 7.8v11.4a1.8 1.8 0 0 1-1.8 1.8H6.8A1.8 1.8 0 0 1 5 19.2V4.8A1.8 1.8 0 0 1 6.8 3Z");
+		path("M14.2 3v4.8H19");
+		path("M8.2 7.8h3.4");
+		path("M8.2 11.4h7.6");
+		path("M8.2 14.6h6.4");
+		path("M8.2 17.8h3.8");
+	}
 }
 
-const ACTIONS: [StudioAction, string][] = [
-	["study-guide", "学习指南"], ["briefing", "简报"], ["faq", "常见问题"],
-	["timeline", "时间线"], ["mind-map", "思维导图"], ["quiz-cards", "测验和闪卡"],
+const STUDIO_CARDS: { action: Exclude<StudioAction, "chat">; label: string; icon: IconKey }[] = [
+	{ action: "study-guide", label: "学习指南", icon: "study-guide" },
+	{ action: "briefing", label: "简报文档", icon: "briefing" },
+	{ action: "faq", label: "常见问题", icon: "faq" },
+	{ action: "timeline", label: "时间线", icon: "timeline" },
+	{ action: "mind-map", label: "思维导图", icon: "mind-map" },
+	{ action: "quiz-cards", label: "资料出题", icon: "quiz-cards" },
+];
+
+const QA_CHIPS: { label: string; prompt: string }[] = [
+	{ label: "逐题解答试题", prompt: EXAM_SOLVE_PROMPT },
+	{ label: "提炼高频考点", prompt: "请梳理这批资料中最核心的高频考点、易混概念对比与记忆口诀，并标明来源编号。" },
+	{ label: "整理复习笔记", prompt: "请把这些资料整合成一篇结构清晰、带层级标题和重点加粗的 Obsidian 复习笔记，并标明出处。" },
+	{ label: "跨来源对比", prompt: "请对比多份资料的核心观点、数据差异与互补结论，并用表格汇总。" },
 ];
 
 /** Source and answer state stays in memory while the plugin remains loaded. */
 export class NotebookModal extends Modal {
 	private readonly state: StudioState;
+	private subtitleEl!: HTMLElement;
+	private tabBtns = new Map<StudioTab, HTMLButtonElement>();
+	private deckPaneEl!: HTMLElement;
+	private qaPaneEl!: HTMLElement;
+	private studioPaneEl!: HTMLElement;
+	private webBarEl!: HTMLElement;
+	private webOpen = false;
 	private sourceEl!: HTMLElement;
-	private resultEl!: HTMLElement;
 	private jobEl!: HTMLElement;
 	private statusEl!: HTMLElement;
+	private resultHostEl!: HTMLElement;
 	private questionEl!: HTMLTextAreaElement;
+	private studioHintEl!: HTMLInputElement;
 	private modelSelect!: HTMLSelectElement;
 	private gatewayModel!: HTMLInputElement;
 	private vaultSelect!: HTMLSelectElement;
+	private studioCardEls = new Map<StudioAction, HTMLButtonElement>();
 	private jobUnsubscribe: (() => void) | null = null;
 	private renderComponent: Component | null = null;
-	private readonly update = (): void => { this.renderSources(); this.renderResult(); };
+	private latestJobs: ReadonlyArray<Readonly<BackgroundJob>> = [];
+	private readonly update = (): void => {
+		this.renderMeta();
+		this.renderTabs();
+		this.renderSources();
+		this.renderStatusAndResult();
+		this.renderJobs(this.latestJobs);
+	};
 
 	constructor(app: App, private readonly plugin: DeepSeekVoicePlugin, private readonly initialFile: TFile | null = null) {
 		super(app);
@@ -82,62 +261,63 @@ export class NotebookModal extends Modal {
 		this.modalEl.addClass("dsv-studio-modal");
 		const root = this.contentEl;
 		root.empty();
-		root.createEl("h2", { text: "资料工作台" });
-		root.createEl("p", { text: "点击生成会将勾选的资料内容发送到当前设置的 API。整套 PPT 可直接交给 DeepSeek 处理，无需逐页裁剪。PDF 单页识别可手动发起；结果请核对原文。" });
-		const wholePpt = root.createEl("button", { cls: "mod-cta", text: "整套 PPT 一键交给 DeepSeek" });
+		root.addClass("dsv-st-root");
+
+		// 1. Editorial Header
+		const head = root.createDiv({ cls: "dsv-st-head" });
+		const titleWrap = head.createDiv({ cls: "dsv-st-title-wrap" });
+		titleWrap.createEl("h2", { text: "资料工作台" });
+		this.subtitleEl = titleWrap.createDiv({ cls: "dsv-st-sub", text: "拖入 PDF / PPTX / 笔记开始" });
+		const wholePpt = head.createEl("button", { cls: "dsv-st-whole-btn", text: "整套 PPT 一键交给 DeepSeek" });
 		wholePpt.addEventListener("click", () => {
 			const whole = new WholePptModal(this.app, this.plugin);
 			whole.open();
 			this.plugin.revealModal?.(whole);
 		});
-		const controls = root.createDiv({ cls: "dsv-studio-controls" });
-		const current = controls.createEl("button", { text: "添加当前笔记" });
-		current.addEventListener("click", () => void this.addCurrent());
-		const search = controls.createEl("input", { type: "search", placeholder: "按路径搜索库内笔记或 PPTX/PDF" });
-		this.vaultSelect = controls.createEl("select");
-		search.addEventListener("input", () => this.populateNotes(search.value));
-		const add = controls.createEl("button", { text: "添加所选库内资料" });
-		add.addEventListener("click", () => void this.addPath(this.vaultSelect.value));
-		this.populateNotes("");
-		const localBtn = controls.createEl("button", { text: "选择本地文件（PPTX / PDF / 文本）" });
-		localBtn.addEventListener("click", () => this.pickLocalFile());
-		const web = root.createDiv({ cls: "dsv-studio-web" });
-		web.createEl("p", { text: "网页地址或 DOI 会发送给当前配置的服务抓取，需要开启联网功能。提取内容可能被截断，也不代表已获取全文。" });
-		const webInput = web.createEl("input", { type: "text", placeholder: "网页 URL 或 DOI（例如 10.1000/example）" });
-		const webButton = web.createEl("button", { text: "读取网页或 DOI" });
-		webButton.addEventListener("click", () => void this.addWeb(webInput.value, webButton));
-		root.createEl("h3", { text: "资料袋" });
-		this.sourceEl = root.createDiv({ cls: "dsv-studio-sources" });
-		root.createEl("h3", { text: "提问或生成" });
-		root.createEl("p", { text: "长资料提问可能分多轮请求，每轮可能计费；连接失败不会自动重发。" });
-		this.questionEl = root.createEl("textarea", { cls: "dsv-studio-question" });
-		this.questionEl.placeholder = "输入问题，或为下面的生成动作补充要求";
-		this.questionEl.rows = 3;
-		const modelLine = root.createDiv({ cls: "dsv-studio-model" });
-		modelLine.createSpan({ text: "本次模型 " });
-		this.modelSelect = modelLine.createEl("select");
-		this.modelSelect.createEl("option", { value: "current", text: `当前模型（${this.plugin.settings.model}）` });
-		this.modelSelect.createEl("option", { value: "flash", text: "Flash" });
-		this.modelSelect.createEl("option", { value: "pro", text: "Pro" });
-		this.gatewayModel = modelLine.createEl("input", { type: "text", placeholder: "非官方网关：填写该服务支持的模型 ID" });
-		this.gatewayModel.hidden = true;
-		const updateModelInput = (): void => { this.gatewayModel.hidden = this.modelSelect.value === "current" || this.isOfficialEndpoint(); };
-		this.modelSelect.addEventListener("change", updateModelInput);
-		modelLine.createEl("p", { text: "仅影响本次生成。非官方网关选择 Flash 或 Pro 时，须填写该服务实际支持的模型 ID。" });
-		const actions = root.createDiv({ cls: "dsv-studio-actions" });
-		const ask = actions.createEl("button", { text: "提问" });
-		ask.addEventListener("click", () => void this.generate("chat"));
-		for (const [action, label] of ACTIONS) {
-			const button = actions.createEl("button", { text: label });
-			button.addEventListener("click", () => void this.generate(action));
+
+		// 2. Segmented Tabs (Matches video: 资料袋 | 溯源问答 | Studio)
+		const tabs = root.createDiv({ cls: "dsv-st-tabs" });
+		this.tabBtns.clear();
+		const tabDefs: [StudioTab, string][] = [
+			["deck", "资料袋"],
+			["qa", "溯源问答"],
+			["studio", "Studio"],
+		];
+		for (const [id, label] of tabDefs) {
+			const btn = tabs.createEl("button", { cls: "dsv-st-tab", text: label });
+			btn.addEventListener("click", () => {
+				this.state.activeTab = id;
+				this.renderTabs();
+			});
+			this.tabBtns.set(id, btn);
 		}
-		this.statusEl = root.createDiv({ cls: "dsv-studio-status" });
-		this.resultEl = root.createDiv({ cls: "dsv-studio-result" });
-		root.createEl("h3", { text: "PPT 分片后台任务" });
-		root.createEl("p", { text: `入队后整份 PPT 文本按 12 页一批发送到当前配置的服务。资料文本和结果会保存在本库插件目录；如果同步 ${this.app.vault.configDir}，这些内容也可能被同步。每批结果单独保存，不自动生成综合终稿。关弹窗后插件加载期间继续；系统切后台可能暂停。暂停无法中止已发送的请求，当前分片仍可能计费。` });
-		this.jobEl = root.createDiv({ cls: "dsv-studio-jobs" });
+
+		// 3. Shared live status bar (progress / info / error + quick recovery actions)
+		this.statusEl = root.createDiv({ cls: "dsv-st-status" });
+
+		// 4. Tab 1: 资料袋 (Deck + Drag-and-Drop + Vault Picker + Grouped Cards + Background Jobs)
+		this.deckPaneEl = root.createDiv({ cls: "dsv-st-pane" });
+		this.buildDeckPane(this.deckPaneEl);
+
+		// 5. Tab 2: 溯源问答 (Grounded Q&A + Exam Solver)
+		this.qaPaneEl = root.createDiv({ cls: "dsv-st-pane" });
+		this.buildQaPane(this.qaPaneEl);
+
+		// 6. Tab 3: Studio (Exact 2×3 Editorial Craft Grid from Video)
+		this.studioPaneEl = root.createDiv({ cls: "dsv-st-pane" });
+		this.buildStudioPane(this.studioPaneEl);
+
+		// 7. Shared Rendered Output + Sticky Bottom Save Bar (shown on QA / Studio tabs)
+		this.resultHostEl = root.createDiv({ cls: "dsv-st-result-host" });
+
+		// 8. Full-modal Drag-and-Drop support for PDF / PPTX / MD / TXT / CSV
+		this.bindDragDrop(root);
+
 		this.state.listeners.add(this.update);
-		this.jobUnsubscribe = this.plugin.jobs.subscribe((jobs) => this.renderJobs(jobs));
+		this.jobUnsubscribe = this.plugin.jobs.subscribe((jobs) => {
+			this.latestJobs = jobs;
+			this.renderJobs(jobs);
+		});
 		this.update();
 	}
 
@@ -150,12 +330,181 @@ export class NotebookModal extends Modal {
 		this.contentEl.empty();
 	}
 
+	private buildDeckPane(parent: HTMLElement): void {
+		// Drag-and-drop & quick import card
+		const drop = parent.createDiv({ cls: "dsv-st-drop" });
+		drop.createDiv({ cls: "dsv-st-drop-hint", text: "拖拽 PDF / PPTX / 笔记到这里，或点下方导入" });
+		const btnRow = drop.createDiv({ cls: "dsv-st-drop-actions" });
+		const currentBtn = btnRow.createEl("button", { cls: "dsv-st-pill-btn", text: "添加当前笔记" });
+		currentBtn.addEventListener("click", () => void this.addCurrent());
+		const localBtn = btnRow.createEl("button", { cls: "dsv-st-pill-btn is-accent", text: "选择本地文件" });
+		localBtn.addEventListener("click", () => this.pickLocalFile());
+		const webToggle = btnRow.createEl("button", { cls: "dsv-st-pill-btn", text: "网页 / DOI" });
+		webToggle.addEventListener("click", () => {
+			this.webOpen = !this.webOpen;
+			this.webBarEl.toggleClass("is-open", this.webOpen);
+		});
+
+		// Inline collapsible Web / DOI row
+		this.webBarEl = drop.createDiv({ cls: "dsv-st-web-row" });
+		const webInput = this.webBarEl.createEl("input", { type: "text", placeholder: "输入网页 URL 或 DOI（如 10.1000/example）" });
+		const webBtn = this.webBarEl.createEl("button", { cls: "dsv-st-pill-btn is-accent", text: "抓取" });
+		webBtn.addEventListener("click", () => void this.addWeb(webInput.value, webBtn));
+
+		// Compact Vault search & picker (supports md / pptx / pdf / txt / csv directly from vault)
+		const vaultRow = parent.createDiv({ cls: "dsv-st-vault-row" });
+		const search = vaultRow.createEl("input", { type: "search", placeholder: "搜索库内笔记 / PPTX / PDF…" });
+		this.vaultSelect = vaultRow.createEl("select");
+		search.addEventListener("input", () => this.populateNotes(search.value));
+		const addBtn = vaultRow.createEl("button", { cls: "dsv-st-pill-btn", text: "添加" });
+		addBtn.addEventListener("click", () => void this.addPath(this.vaultSelect.value));
+		this.populateNotes("");
+
+		// Grouped Source Deck list
+		this.sourceEl = parent.createDiv({ cls: "dsv-st-deck" });
+
+		// Background Jobs section
+		this.jobEl = parent.createDiv({ cls: "dsv-st-jobs" });
+	}
+
+	private buildQaPane(parent: HTMLElement): void {
+		const chips = parent.createDiv({ cls: "dsv-st-chips" });
+		for (const item of QA_CHIPS) {
+			const chip = chips.createEl("button", { cls: "dsv-st-chip", text: item.label });
+			chip.addEventListener("click", () => {
+				this.state.question = item.prompt;
+				this.questionEl.value = item.prompt;
+				this.questionEl.focus();
+			});
+		}
+
+		const card = parent.createDiv({ cls: "dsv-st-composer" });
+		this.questionEl = card.createEl("textarea", { cls: "dsv-studio-question" });
+		this.questionEl.placeholder = "向资料袋提问，或输入「把这套试题逐题解答并附解析整理成笔记」…";
+		this.questionEl.rows = 3;
+		this.questionEl.value = this.state.question;
+		this.questionEl.addEventListener("input", () => {
+			this.state.question = this.questionEl.value;
+		});
+
+		const bar = card.createDiv({ cls: "dsv-st-composer-bar" });
+		this.buildModelSelector(bar);
+		const askBtn = bar.createEl("button", { cls: "dsv-st-primary-btn", text: "发送提问" });
+		askBtn.addEventListener("click", () => void this.generate("chat"));
+	}
+
+	private buildStudioPane(parent: HTMLElement): void {
+		const grid = parent.createDiv({ cls: "dsv-st-grid" });
+		this.studioCardEls.clear();
+		for (const item of STUDIO_CARDS) {
+			const card = grid.createEl("button", { cls: "dsv-st-card" });
+			if (this.state.activeAction === item.action) card.addClass("is-active");
+			const iconBox = card.createDiv({ cls: "dsv-st-card-icon" });
+			appendCraftIcon(iconBox, item.icon);
+			card.createDiv({ cls: "dsv-st-card-label", text: item.label });
+			card.addEventListener("click", () => {
+				this.state.activeAction = item.action;
+				for (const [act, el] of this.studioCardEls) el.toggleClass("is-active", act === item.action);
+				void this.generate(item.action);
+			});
+			this.studioCardEls.set(item.action, card);
+		}
+
+		const hintRow = parent.createDiv({ cls: "dsv-st-hint-row" });
+		this.studioHintEl = hintRow.createEl("input", {
+			type: "text",
+			placeholder: "补充要求（选填，例如：逐题解答PDF试题并附解析 / 按期末简答格式）",
+		});
+		this.studioHintEl.value = this.state.studioHint;
+		this.studioHintEl.addEventListener("input", () => {
+			this.state.studioHint = this.studioHintEl.value;
+		});
+	}
+
+	private buildModelSelector(parent: HTMLElement): void {
+		const wrap = parent.createDiv({ cls: "dsv-st-model-wrap" });
+		this.modelSelect = wrap.createEl("select", { cls: "dsv-st-model-select" });
+		this.modelSelect.createEl("option", { value: "current", text: `当前（${this.plugin.settings.model}）` });
+		this.modelSelect.createEl("option", { value: "flash", text: "Flash" });
+		this.modelSelect.createEl("option", { value: "pro", text: "Pro" });
+		this.gatewayModel = wrap.createEl("input", { type: "text", cls: "dsv-st-gw-input", placeholder: "网关模型 ID" });
+		this.gatewayModel.hidden = true;
+		this.modelSelect.addEventListener("change", () => {
+			this.gatewayModel.hidden = this.modelSelect.value === "current" || this.isOfficialEndpoint();
+		});
+	}
+
+	private bindDragDrop(target: HTMLElement): void {
+		let depth = 0;
+		target.addEventListener("dragenter", (evt: DragEvent) => {
+			evt.preventDefault();
+			depth += 1;
+			target.addClass("is-dragover");
+		});
+		target.addEventListener("dragover", (evt: DragEvent) => {
+			evt.preventDefault();
+		});
+		target.addEventListener("dragleave", () => {
+			depth = Math.max(0, depth - 1);
+			if (depth === 0) target.removeClass("is-dragover");
+		});
+		target.addEventListener("drop", (evt: DragEvent) => {
+			evt.preventDefault();
+			depth = 0;
+			target.removeClass("is-dragover");
+			const list = evt.dataTransfer?.files;
+			if (!list || !list.length) return;
+			const dropped = Array.from(list);
+			void this.handleDroppedFiles(dropped);
+		});
+	}
+
+	private async handleDroppedFiles(files: File[]): Promise<void> {
+		for (const file of files) {
+			await this.handlePickedLocalFile(file);
+		}
+	}
+
+	private countLogicalItems(): { count: number; chars: number } {
+		const groupedPrefixes = [
+			...this.state.files.map((f) => `${f.id}:`),
+			...this.state.pdfs.map((p) => `${p.id}:`),
+		];
+		const standalone = this.state.sources.filter((s) => !groupedPrefixes.some((p) => s.id.startsWith(p)));
+		const count = this.state.files.length + this.state.pdfs.length + standalone.length;
+		const chars = this.state.sources
+			.filter((s) => s.enabled !== false && s.content.trim())
+			.reduce((sum, s) => sum + s.content.length, 0);
+		return { count, chars };
+	}
+
+	private renderMeta(): void {
+		const { count, chars } = this.countLogicalItems();
+		if (count === 0) {
+			this.subtitleEl.setText("拖入 PDF / PPTX / 笔记开始");
+		} else {
+			this.subtitleEl.setText(`${count} 份资料 · 已就绪约 ${chars.toLocaleString()} 字`);
+		}
+		const deckBtn = this.tabBtns.get("deck");
+		if (deckBtn) deckBtn.setText(count > 0 ? `资料袋 (${count})` : "资料袋");
+	}
+
+	private renderTabs(): void {
+		const active = this.state.activeTab;
+		for (const [id, btn] of this.tabBtns) btn.toggleClass("is-active", id === active);
+		this.deckPaneEl.toggleClass("is-hidden", active !== "deck");
+		this.qaPaneEl.toggleClass("is-hidden", active !== "qa");
+		this.studioPaneEl.toggleClass("is-hidden", active !== "studio");
+		this.resultHostEl.toggleClass("is-hidden", active === "deck");
+	}
+
 	private populateNotes(query: string): void {
 		this.vaultSelect.empty();
 		const term = query.trim().toLowerCase();
-		const vaultFiles = typeof this.app.vault.getFiles === "function"
-			? this.app.vault.getFiles()
-			: this.app.vault.getMarkdownFiles();
+		const vaultFiles =
+			typeof this.app.vault.getFiles === "function"
+				? this.app.vault.getFiles()
+				: this.app.vault.getMarkdownFiles();
 		const all = vaultFiles
 			.filter((f) => SUPPORTED_VAULT_EXTS.has((f.extension ?? "md").toLowerCase()) && f.path.toLowerCase().includes(term))
 			.sort((a, b) => {
@@ -173,8 +522,9 @@ export class NotebookModal extends Modal {
 		const active = this.app.workspace.getActiveFile();
 		if (active && active.extension === "md") return active;
 		if (this.initialFile && this.initialFile.extension === "md") return this.initialFile;
-		const mostRecent = (this.app.workspace as unknown as { getMostRecentLeaf?: () => { view?: { file?: unknown } } | null })
-			.getMostRecentLeaf?.()?.view?.file;
+		const mostRecent = (
+			this.app.workspace as unknown as { getMostRecentLeaf?: () => { view?: { file?: unknown } } | null }
+		).getMostRecentLeaf?.()?.view?.file;
 		if (mostRecent instanceof TFile && mostRecent.extension === "md") return mostRecent;
 		const recent = this.app.workspace.getLastOpenFiles?.() ?? [];
 		for (const path of recent) {
@@ -188,7 +538,7 @@ export class NotebookModal extends Modal {
 		const file = this.resolveCurrentNote();
 		if (!file) {
 			this.state.error = "";
-			this.state.info = "当前没有打开的 Markdown 笔记，请在下方选择库内资料。";
+			this.state.info = "当前没有打开的 Markdown 笔记，请直接搜索库内资料或拖入文件。";
 			notify(this.state);
 			new Notice("当前没有打开的 Markdown 笔记");
 			return;
@@ -217,7 +567,7 @@ export class NotebookModal extends Modal {
 				await this.ingestFileData(file.name, "", new Uint8Array(buf));
 				return;
 			}
-			throw new Error("请选择库内 Markdown、TXT、CSV、PPTX 或 PDF 文件");
+			throw new Error("仅支持 Markdown、TXT、CSV、PPTX 或 PDF 文件");
 		} catch (error) {
 			this.state.error = message(error);
 			notify(this.state);
@@ -225,17 +575,15 @@ export class NotebookModal extends Modal {
 		}
 	}
 
-	/**
-	 * 移动端兼容的本地文件选择：复用 src/image.ts 已在 iOS/Android 验证过的 body 挂载 + 同步 click 模式；
-	 * 安卓 WebView 对含 .md 的扩展名 accept 过滤容易失效或不回传文件，因此移动端放开 accept，在 JS 内按后缀与文件头校验。
-	 */
+	/** 移动端兼容本地文件选择（body 挂载 + 放开安卓 .md 过滤） */
 	private pickLocalFile(): void {
 		const input = activeDocument.createElement("input");
 		input.type = "file";
-		input.multiple = false;
+		input.multiple = true;
 		const isMobileUi = !!activeDocument.body?.classList?.contains("is-mobile");
 		if (!isMobileUi) {
-			input.accept = ".md,.txt,.csv,.pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/csv,text/markdown";
+			input.accept =
+				".md,.txt,.csv,.pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/csv,text/markdown";
 		}
 		input.addClass("dsv-file-input");
 		activeDocument.body.appendChild(input);
@@ -259,8 +607,8 @@ export class NotebookModal extends Modal {
 			}, 1200);
 		};
 		input.addEventListener("change", () => {
-			const picked = input.files?.[0] ?? null;
-			void this.handlePickedLocalFile(picked).finally(cleanup);
+			const picked = input.files ? Array.from(input.files) : [];
+			void this.handleDroppedFiles(picked).finally(cleanup);
 		});
 		window.addEventListener("focus", onFocus);
 		input.click();
@@ -280,44 +628,77 @@ export class NotebookModal extends Modal {
 
 	private async ingestFileData(name: string, mime: string, bytes: Uint8Array): Promise<void> {
 		const kind = detectFileKind(name, mime, bytes);
-		if (!kind) throw new Error("不支持该文件格式（支持 PPTX / PDF / MD / TXT / CSV）");
+		if (!kind) throw new Error("不支持该格式（支持 PPTX / PDF / MD / TXT / CSV）");
 		if (kind === "pptx") {
 			if (bytes.byteLength > 50 * 1024 * 1024) throw new Error("PPTX 超过 50 MB");
-			const slides = parsePptx(bytes);
-			const mediaBytes = slides.reduce((sum, slide) => sum + slide.images.reduce((total, image) => total + image.data.length, 0), 0);
-			if (this.mediaBytes() + mediaBytes > MAX_SESSION_MEDIA) throw new Error("资料袋中的 PDF 和 PPT 图片总量超过 48 MiB，请先移除文件入口");
-			const identifier = `file:${++this.state.counter}`;
-			this.state.sources.push(...slides.map((slide) => ({
-				id: `${identifier}:page:${String(slide.page).padStart(5, "0")}`,
-				title: `${name} 第 ${slide.page} 页`, location: `${name} 第 ${slide.page} 页`,
-				content: [slide.text, slide.notes ? `备注：\n${slide.notes}` : ""].filter(Boolean).join("\n"), enabled: true,
-			})));
-			// Keep page and image counts, but do not keep or individually upload embedded media.
-			this.state.files.push({ name, slides: slides.map((slide) => ({ ...slide, images: slide.images.map((image) => ({ path: image.path, data: new Uint8Array() })) })) });
-			const empty = slides.filter((slide) => !slide.text.trim() && !slide.notes.trim()).length;
+			// 跳过解压巨型内嵌图片，避免 >12 页大 PPT 爆内存或触发 48 MiB 限制
+			const slides = parsePptx(bytes, { skipMedia: true });
+			const identifier = `ppt:${++this.state.counter}`;
+			this.state.sources.push(
+				...slides.map((slide) => ({
+					id: `${identifier}:page:${String(slide.page).padStart(5, "0")}`,
+					title: `${name} 第 ${slide.page} 页`,
+					location: `${name} P.${slide.page}`,
+					content: [slide.text, slide.notes ? `备注：\n${slide.notes}` : ""].filter(Boolean).join("\n"),
+					enabled: true,
+				}))
+			);
+			this.state.files.push({ id: identifier, name, slides });
+			this.state.activeTab = "deck";
+			const batches = Math.ceil(slides.length / 12);
 			this.state.error = "";
-			this.state.info = `已读取 ${slides.length} 页文本与备注（${empty} 页无可提取文字，图片未识别）。`;
+			this.state.info =
+				slides.length > 12
+					? `已导入 ${name}（共 ${slides.length} 页）：超过 12 页建议点卡片上的「整份 PPT 入队」，分 ${batches} 批后台拆解。`
+					: `已导入 ${name}（共 ${slides.length} 页），可直接切换到「Studio」或「溯源问答」。`;
 			notify(this.state);
-			new Notice(this.state.info);
+			new Notice(this.state.info, 6000);
 		} else if (kind === "pdf") {
 			if (bytes.byteLength > 50 * 1024 * 1024) throw new Error("PDF 超过 50 MB");
-			if (this.mediaBytes() + bytes.byteLength > MAX_SESSION_MEDIA) throw new Error("资料袋中的 PDF 和 PPT 图片总量超过 48 MiB，请先移除文件入口");
+			if (this.mediaBytes() + bytes.byteLength > MAX_SESSION_MEDIA) {
+				throw new Error("资料袋中的 PDF 缓存超过 48 MiB，请先移除旧的 PDF");
+			}
 			const result = await parsePdf(bytes);
-			this.state.pdfs.push({ name, bytes, pages: result.pages.length });
-			const identifier = `file:${++this.state.counter}`;
-			this.state.sources.push(...result.pages.map((page) => ({
-				id: `${identifier}:page:${String(page.page).padStart(5, "0")}`,
-				title: `${name} 第 ${page.page} 页`, location: `${name} 第 ${page.page} 页`,
-				content: page.text, enabled: !!page.text.trim(),
-			})));
+			const identifier = `pdf:${++this.state.counter}`;
+			const lowTextPages = result.pages
+				.filter((p) => p.text.replace(/\s+/g, "").length < 40)
+				.map((p) => p.page);
+			this.state.pdfs.push({
+				id: identifier,
+				name,
+				bytes,
+				pages: result.pages.length,
+				emptyPages: result.emptyPages,
+				lowTextPages,
+			});
+			this.state.activeTab = "deck";
+			this.state.sources.push(
+				...result.pages.map((page) => ({
+					id: `${identifier}:page:${String(page.page).padStart(5, "0")}`,
+					title: `${name} 第 ${page.page} 页`,
+					location: `${name} P.${page.page}`,
+					content: page.text,
+					enabled: !!page.text.trim(),
+				}))
+			);
 			this.state.error = "";
-			this.state.info = `已读取 ${result.pages.length} 页 PDF（${result.emptyPages.length} 页无可提取文字；扫描页需 OCR）。`;
+			if (lowTextPages.length > 0) {
+				this.state.info = `已导入 ${name}（${result.pages.length} 页，其中 ${lowTextPages.length} 页为扫描/图片或少字页）：点卡片上的「AI 逐页识图」或「一键解试题」即可识别全部内容。`;
+			} else {
+				this.state.info = `已导入 ${name}（${result.pages.length} 页文本完整），可直接点「一键解试题」或切到 Studio。`;
+			}
 			notify(this.state);
-			new Notice(this.state.info);
+			new Notice(this.state.info, 6000);
 		} else {
 			if (bytes.byteLength > 2 * 1024 * 1024) throw new Error("文本文件超过 2 MB");
 			const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-			this.state.sources.push({ id: `file:${++this.state.counter}`, title: name, location: name, content: text, enabled: true });
+			this.state.sources.push({
+				id: `file:${++this.state.counter}`,
+				title: name,
+				location: name,
+				content: text,
+				enabled: true,
+			});
 			this.state.error = "";
 			this.state.info = `已加入资料袋：${name}（${text.length} 字）`;
 			notify(this.state);
@@ -326,7 +707,7 @@ export class NotebookModal extends Modal {
 	}
 
 	private mediaBytes(): number {
-		return this.state.pdfs.reduce((sum, pdf) => sum + pdf.bytes.length, 0) + this.state.files.reduce((sum, file) => sum + file.slides.reduce((a, slide) => a + slide.images.reduce((b, image) => b + image.data.length, 0), 0), 0);
+		return this.state.pdfs.reduce((sum, pdf) => sum + pdf.bytes.length, 0);
 	}
 
 	private async addWeb(input: string, button: HTMLButtonElement): Promise<void> {
@@ -352,206 +733,548 @@ export class NotebookModal extends Modal {
 		try {
 			const page = await readUrl(this.plugin.settings, address);
 			const id = `web:${address}`;
-			this.state.sources = this.state.sources.filter((source) => source.id !== id).concat({ id, title: page.title, location: address, content: page.content, enabled: true });
+			this.state.sources = this.state.sources
+				.filter((source) => source.id !== id)
+				.concat({ id, title: page.title, location: address, content: page.content, enabled: true });
+			this.state.error = "";
+			this.state.info = `已抓取：${page.title}（${page.content.length} 字）`;
 			notify(this.state);
-			new Notice("已添加网页提取内容；内容可能被截断，不代表已获取全文。");
+			new Notice(this.state.info);
 		} catch (error) {
-			new Notice(`网页读取失败：${message(error)}`);
-		} finally { button.disabled = false; }
+			this.state.error = `网页读取失败：${message(error)}`;
+			notify(this.state);
+			new Notice(this.state.error);
+		} finally {
+			button.disabled = false;
+		}
 	}
 
 	private renderSources(): void {
 		this.sourceEl.empty();
-		const baseUrl = this.plugin.settings.baseUrl;
-		const model = this.plugin.settings.model;
-		this.sourceEl.createEl("p", { text: `识别接收地址：${destination(baseUrl)}；请求模型：${model}。如更改设置，请重新打开资料工作台。文件缓存 ${(this.mediaBytes() / 1024 / 1024).toFixed(1)} / 48 MiB。` });
-		if (!this.state.sources.length) this.sourceEl.createEl("p", { text: "尚未添加资料。" });
-		for (const source of this.state.sources) {
-			const row = this.sourceEl.createDiv({ cls: "dsv-studio-source" });
-			const label = row.createEl("label");
-			const checkbox = label.createEl("input", { type: "checkbox" });
-			checkbox.checked = source.enabled !== false && !!source.content.trim();
-			checkbox.disabled = !source.content.trim();
-			checkbox.addEventListener("change", () => { source.enabled = checkbox.checked; });
-			label.createSpan({ text: ` ${source.title} · ${source.content.length} 字${source.content.trim() ? "" : " · 无可提取文字"}` });
-			const remove = row.createEl("button", { text: "移除" });
-			remove.addEventListener("click", () => { this.state.sources = this.state.sources.filter((item) => item !== source); notify(this.state); });
+		const { count } = this.countLogicalItems();
+		if (count === 0) {
+			this.sourceEl.createDiv({ cls: "dsv-st-empty", text: "资料袋还是空的 — 拖入 PPTX / PDF，或点上方添加当前笔记" });
+			return;
 		}
-		for (const file of this.state.files) {
-			const row = this.sourceEl.createDiv({ cls: "dsv-studio-source" });
-			row.createSpan({ text: `${file.name} · ${file.slides.length} 页` });
-			row.createSpan({ text: `后台分片使用设置中的模型 ${this.plugin.settings.model}，上方模型选择仅用于工作台生成。` });
-			const enqueue = row.createEl("button", { text: "整份 PPT 入队" });
-			enqueue.addEventListener("click", () => void this.enqueue(file));
-			const remove = row.createEl("button", { text: "移除入队入口" });
-			remove.addEventListener("click", () => { this.state.files = this.state.files.filter((item) => item !== file); notify(this.state); });
+
+		// 1. Grouped PPTX cards (1 clean card per PPT, never 60 rows!)
+		for (const ppt of this.state.files) {
+			const pages = this.state.sources.filter((s) => s.id.startsWith(`${ppt.id}:`));
+			const chars = pages.reduce((sum, s) => sum + s.content.length, 0);
+			const allEnabled = pages.some((s) => s.enabled !== false && s.content.trim());
+			const batches = Math.ceil(ppt.slides.length / 12);
+
+			const card = this.sourceEl.createDiv({ cls: "dsv-st-source-card" });
+			const top = card.createDiv({ cls: "dsv-st-source-top" });
+			const check = top.createEl("input", { type: "checkbox" });
+			check.checked = allEnabled;
+			check.addEventListener("change", () => {
+				for (const s of pages) s.enabled = check.checked;
+				this.renderMeta();
+			});
+			const ico = top.createDiv({ cls: "dsv-st-source-ico is-ppt" });
+			appendCraftIcon(ico, "ppt");
+			const meta = top.createDiv({ cls: "dsv-st-source-meta" });
+			meta.createDiv({ cls: "dsv-st-source-title", text: ppt.name });
+			meta.createDiv({
+				cls: "dsv-st-source-sub",
+				text: `${ppt.slides.length} 页 · 分 ${batches} 批后台处理 · 已提取 ${chars.toLocaleString()} 字`,
+			});
+			const del = top.createEl("button", { cls: "dsv-st-icon-del", text: "×" });
+			del.setAttribute("aria-label", "移除");
+			del.addEventListener("click", () => {
+				this.state.files = this.state.files.filter((x) => x.id !== ppt.id);
+				this.state.sources = this.state.sources.filter((s) => !s.id.startsWith(`${ppt.id}:`));
+				notify(this.state);
+			});
+
+			const actions = card.createDiv({ cls: "dsv-st-source-actions" });
+			const enqueueBtn = actions.createEl("button", {
+				cls: "dsv-st-primary-btn is-sm",
+				text: ppt.slides.length > 12 ? `整份 PPT 后台分片拆解（${batches} 批）` : "整份 PPT 入队",
+			});
+			enqueueBtn.addEventListener("click", () => void this.enqueue(ppt));
 		}
+
+		// 2. Grouped PDF cards (1 clean card per PDF + Batch OCR + One-Click Exam Solver!)
 		for (const pdf of this.state.pdfs) {
-			const row = this.sourceEl.createDiv({ cls: "dsv-studio-source" });
-			row.createSpan({ text: `${pdf.name} · ${pdf.pages} 页。所选页会先在本地渲染，再作为图片发送至设置中的 API，可能收费；识别结果需核对原文。` });
-			const pages = row.createEl("select");
-			for (let page = 1; page <= pdf.pages; page++) pages.createEl("option", { value: String(page), text: `第 ${page} 页` });
-			const recognize = row.createEl("button", { text: "发送所选 PDF 页识别" });
-			recognize.addEventListener("click", () => void this.recognizePdf(pdf, Number(pages.value), baseUrl, model));
-			const remove = row.createEl("button", { text: "移除 PDF 识别入口" });
-			remove.addEventListener("click", () => { this.state.pdfs = this.state.pdfs.filter((item) => item !== pdf); notify(this.state); });
+			const pages = this.state.sources.filter((s) => s.id.startsWith(`${pdf.id}:`));
+			const chars = pages.reduce((sum, s) => sum + s.content.length, 0);
+			const anyEnabled = pages.some((s) => s.enabled !== false && s.content.trim());
+			const pendingScan = pages.filter((s) => s.content.replace(/\s+/g, "").length < 40).length;
+
+			const card = this.sourceEl.createDiv({ cls: "dsv-st-source-card" });
+			const top = card.createDiv({ cls: "dsv-st-source-top" });
+			const check = top.createEl("input", { type: "checkbox" });
+			check.checked = anyEnabled;
+			check.addEventListener("change", () => {
+				for (const s of pages) if (s.content.trim()) s.enabled = check.checked;
+				this.renderMeta();
+			});
+			const ico = top.createDiv({ cls: "dsv-st-source-ico is-pdf" });
+			appendCraftIcon(ico, "note");
+			const meta = top.createDiv({ cls: "dsv-st-source-meta" });
+			meta.createDiv({ cls: "dsv-st-source-title", text: pdf.name });
+			meta.createDiv({
+				cls: "dsv-st-source-sub",
+				text:
+					pendingScan > 0
+						? `${pdf.pages} 页 · 已提取 ${chars.toLocaleString()} 字 · ${pendingScan} 页需 AI 识图`
+						: `${pdf.pages} 页 · 已就绪 ${chars.toLocaleString()} 字`,
+			});
+			const del = top.createEl("button", { cls: "dsv-st-icon-del", text: "×" });
+			del.setAttribute("aria-label", "移除");
+			del.addEventListener("click", () => {
+				this.state.pdfs = this.state.pdfs.filter((x) => x.id !== pdf.id);
+				this.state.sources = this.state.sources.filter((s) => !s.id.startsWith(`${pdf.id}:`));
+				notify(this.state);
+			});
+
+			const actions = card.createDiv({ cls: "dsv-st-source-actions" });
+			const ocrAllBtn = actions.createEl("button", {
+				cls: pendingScan > 0 ? "dsv-st-primary-btn is-sm" : "dsv-st-pill-btn",
+				text: pendingScan > 0 ? `AI 识别全部扫描页（${pendingScan} 页）` : "全页重新 AI 识图",
+			});
+			ocrAllBtn.disabled = this.state.busy;
+			ocrAllBtn.addEventListener("click", () => void this.recognizePdfBatch(pdf, pendingScan > 0 ? "scan" : "all"));
+
+			const solveBtn = actions.createEl("button", {
+				cls: "dsv-st-pill-btn is-accent",
+				text: "一键识别并解试题",
+			});
+			solveBtn.disabled = this.state.busy;
+			solveBtn.addEventListener("click", () => void this.solvePdfExam(pdf));
+		}
+
+		// 3. Standalone Notes / Text / Web / DOI cards
+		const groupedPrefixes = [
+			...this.state.files.map((f) => `${f.id}:`),
+			...this.state.pdfs.map((p) => `${p.id}:`),
+		];
+		const standalone = this.state.sources.filter((s) => !groupedPrefixes.some((p) => s.id.startsWith(p)));
+		for (const source of standalone) {
+			const card = this.sourceEl.createDiv({ cls: "dsv-st-source-card" });
+			const top = card.createDiv({ cls: "dsv-st-source-top" });
+			const check = top.createEl("input", { type: "checkbox" });
+			check.checked = source.enabled !== false && !!source.content.trim();
+			check.disabled = !source.content.trim();
+			check.addEventListener("change", () => {
+				source.enabled = check.checked;
+				this.renderMeta();
+			});
+			const isWeb = source.id.startsWith("web:");
+			const ico = top.createDiv({ cls: `dsv-st-source-ico ${isWeb ? "is-doi" : "is-note"}` });
+			appendCraftIcon(ico, isWeb ? "doi" : "note");
+			const meta = top.createDiv({ cls: "dsv-st-source-meta" });
+			meta.createDiv({ cls: "dsv-st-source-title", text: source.title });
+			meta.createDiv({
+				cls: "dsv-st-source-sub",
+				text: `${source.location || "本地资料"} · ${source.content.length.toLocaleString()} 字`,
+			});
+			const del = top.createEl("button", { cls: "dsv-st-icon-del", text: "×" });
+			del.setAttribute("aria-label", "移除");
+			del.addEventListener("click", () => {
+				this.state.sources = this.state.sources.filter((item) => item !== source);
+				notify(this.state);
+			});
 		}
 	}
 
-	private async recognizePdf(pdf: { name: string; bytes: Uint8Array; pages: number }, page: number, baseUrl: string, model: string): Promise<void> {
-		if (this.state.busy) return;
-		if (this.plugin.settings.baseUrl !== baseUrl || this.plugin.settings.model !== model) { new Notice("接口地址或模型已变化，请重新打开资料工作台后确认。"); return; }
+	/** 批量逐页识别扫描/图片 PDF（逐页更新进资料袋，随时可停） */
+	private async recognizePdfBatch(pdf: PdfEntry, mode: "scan" | "all"): Promise<boolean> {
+		if (this.state.busy) return false;
 		const settings = { ...this.plugin.settings };
+		if (!supportsVision(settings.model)) {
+			if (this.isOfficialEndpoint()) {
+				settings.model = VISION_MODEL;
+			} else {
+				const gw = this.gatewayModel?.value?.trim();
+				if (gw && supportsVision(gw)) {
+					settings.model = gw;
+				} else {
+					this.state.error = "当前模型不支持图片识图：请改用 DeepSeek 官方地址（自动调用 deepseek-flash 识图），或切到支持看图的模型。";
+					notify(this.state);
+					new Notice(this.state.error, 7000);
+					return false;
+				}
+			}
+		}
+		const targetPages: number[] = [];
+		for (let p = 1; p <= pdf.pages; p++) {
+			const sid = `${pdf.id}:page:${String(p).padStart(5, "0")}`;
+			const existing = this.state.sources.find((s) => s.id === sid);
+			if (mode === "all" || !existing || existing.content.replace(/\s+/g, "").length < 40) {
+				targetPages.push(p);
+			}
+		}
+		if (!targetPages.length) return true;
+
 		this.state.busy = true;
+		this.state.ocrCancel = false;
 		this.state.error = "";
-		this.state.result = null;
-		notify(this.state);
+		this.state.info = "";
+		this.plugin.beginBackgroundJob?.();
+		let done = 0;
 		try {
-			const image = await renderPdfPageImage(pdf.bytes, page);
-			const result = await runVisionOcr(settings, [image.bytes], { confirmedUpload: true });
-			this.plugin.recordUsage(result.usage);
-			this.state.sources.push({ id: `ocr:${++this.state.counter}`, title: `${pdf.name} 第 ${page} 页 AI 识别`, location: `${pdf.name} 第 ${page} 页`, content: `以下为模型识别结果，可能遗漏或错误，需核对 PDF 原页：\n${result.text}`, enabled: true });
-			new Notice(`${result.warning} 已加入资料袋。`, 8000);
-		} catch (error) { this.state.error = `PDF 页识别失败：${message(error)}`; }
-		finally { this.state.busy = false; notify(this.state); }
+			for (const pageNum of targetPages) {
+				if (this.state.ocrCancel) break;
+				this.state.ocrProgress = `正在用 ${settings.model} 识别 ${pdf.name} 第 ${pageNum} / ${pdf.pages} 页（${done + 1}/${targetPages.length}）…`;
+				this.plugin.setFabProgress?.(Math.round((done / targetPages.length) * 100));
+				notify(this.state);
+
+				const image = await renderPdfPageImage(pdf.bytes, pageNum);
+				let result: Awaited<ReturnType<typeof runVisionOcr>>;
+				try {
+					result = await runVisionOcr(settings, [image.bytes], { confirmedUpload: true });
+				} catch (firstErr) {
+					const errMsg = message(firstErr);
+					if (!/429|5\d\d|超时|timeout/i.test(errMsg)) throw firstErr;
+					await new Promise<void>((r) => window.setTimeout(r, 2000));
+					result = await runVisionOcr(settings, [image.bytes], { confirmedUpload: true });
+				}
+				this.plugin.recordUsage(result.usage);
+
+				const sid = `${pdf.id}:page:${String(pageNum).padStart(5, "0")}`;
+				const existing = this.state.sources.find((s) => s.id === sid);
+				const cleanText = result.text.trim();
+				if (existing) {
+					existing.content = cleanText;
+					existing.enabled = !!cleanText;
+				} else {
+					this.state.sources.push({
+						id: sid,
+						title: `${pdf.name} 第 ${pageNum} 页`,
+						location: `${pdf.name} P.${pageNum}`,
+						content: cleanText,
+						enabled: !!cleanText,
+					});
+				}
+				done += 1;
+				this.plugin.setFabProgress?.(Math.round((done / targetPages.length) * 100));
+			}
+			this.state.info = this.state.ocrCancel
+				? `已暂停识别，已完成 ${done} / ${targetPages.length} 页并写入资料袋。`
+				: `已完成 ${pdf.name} 共 ${done} 页 AI 识别，内容已全部进入资料袋！`;
+			new Notice(this.state.info, 6000);
+			return done > 0;
+		} catch (error) {
+			this.state.error = `PDF 识别中断（已完成 ${done}/${targetPages.length} 页）：${message(error)}`;
+			new Notice(this.state.error, 8000);
+			return done > 0;
+		} finally {
+			this.state.busy = false;
+			this.state.ocrProgress = "";
+			this.state.ocrCancel = false;
+			this.plugin.setFabProgress?.(null);
+			this.plugin.endBackgroundJob?.();
+			notify(this.state);
+		}
+	}
+
+	/** 一键搞定「0.9MB 扫描试题 PDF → 识别文字 → 逐题解答生成解析笔记」 */
+	private async solvePdfExam(pdf: PdfEntry): Promise<void> {
+		if (this.state.busy) return;
+		const pages = this.state.sources.filter((s) => s.id.startsWith(`${pdf.id}:`));
+		const needOcr = pages.some((s) => s.content.replace(/\s+/g, "").length < 40);
+		if (needOcr) {
+			const ok = await this.recognizePdfBatch(pdf, "scan");
+			if (!ok) return;
+		}
+		this.state.activeTab = "qa";
+		this.state.question = EXAM_SOLVE_PROMPT;
+		if (this.questionEl) this.questionEl.value = EXAM_SOLVE_PROMPT;
+		notify(this.state);
+		await this.generate("chat");
 	}
 
 	private async generate(action: StudioAction): Promise<void> {
 		if (this.state.busy) return;
-		const question = this.questionEl.value.trim();
-		if (action === "chat" && !question) { new Notice("请先输入问题"); return; }
-		let model = this.plugin.settings.model;
-		if (this.modelSelect.value !== "current") {
-			model = this.isOfficialEndpoint()
-				? this.modelSelect.value === "flash" ? "deepseek-flash" : "deepseek-v4-pro"
-				: this.gatewayModel.value.trim();
-			if (!model) { new Notice("请填写该网关支持的模型 ID"); return; }
+		const question = action === "chat" ? (this.questionEl?.value ?? this.state.question).trim() : (this.studioHintEl?.value ?? this.state.studioHint).trim();
+		if (action === "chat" && !question) {
+			new Notice("请先输入问题或点击上方快捷指令");
+			return;
 		}
+		let model = this.plugin.settings.model;
+		if (this.modelSelect && this.modelSelect.value !== "current") {
+			model = this.isOfficialEndpoint()
+				? this.modelSelect.value === "flash"
+					? "deepseek-flash"
+					: "deepseek-v4-pro"
+				: this.gatewayModel.value.trim();
+			if (!model) {
+				new Notice("请填写该网关支持的模型 ID");
+				return;
+			}
+		}
+
+		// 检查是否超过 4 万字且资料袋里有 PPT：自动引导/触发后台分片，绝不死卡报错
+		const snapshotSources = this.state.sources.map((s) => ({ ...s }));
+		const selectedLength = snapshotSources
+			.filter((s) => s.enabled !== false && s.content.trim())
+			.reduce((total, s) => total + s.content.length, 0);
+		if (selectedLength === 0) {
+			const hasPdf = this.state.pdfs.length > 0;
+			this.state.error = hasPdf
+				? "资料袋里的 PDF 尚未提取到文字（可能是扫描/图片版），请先回「资料袋」点「AI 识别全部扫描页」或「一键识别并解试题」。"
+				: "请先在「资料袋」中添加至少一份非空资料。";
+			notify(this.state);
+			return;
+		}
+		if (action !== "chat" && selectedLength > NOTEBOOK_LARGE_TEXT_THRESHOLD && this.state.files.length > 0) {
+			this.state.activeTab = "deck";
+			this.state.info = `当前资料共 ${selectedLength.toLocaleString()} 字（超过 4 万字单次上限），已为你自动转入 PPT 后台分层分片队列！`;
+			notify(this.state);
+			await this.enqueue(this.state.files[0]);
+			return;
+		}
+
 		this.state.busy = true;
 		this.state.error = "";
+		this.state.info = "";
 		this.state.result = null;
 		notify(this.state);
 		try {
-			// Snapshot the selected source content, so later UI changes do not alter a request in flight.
-			const sources = this.state.sources.map((source) => ({ ...source }));
-			const selectedLength = sources.filter((source) => source.enabled !== false).reduce((total, source) => total + source.content.length, 0);
 			if (action === "chat" && selectedLength > NOTEBOOK_LARGE_TEXT_THRESHOLD) {
-				this.state.result = await runNotebookRetrieval({ ...this.plugin.settings, model }, sources, question, { onUsage: (usage) => this.plugin.recordUsage(usage) });
+				this.state.result = await runNotebookRetrieval({ ...this.plugin.settings, model }, snapshotSources, question, {
+					onUsage: (usage) => this.plugin.recordUsage(usage),
+				});
 			} else {
-				this.state.result = await runNotebook({ ...this.plugin.settings, model }, sources, action, question);
+				this.state.result = await runNotebook({ ...this.plugin.settings, model }, snapshotSources, action, question);
 				this.plugin.recordUsage(this.state.result.usage);
 			}
-		} catch (error) { this.state.error = message(error); }
-		finally { this.state.busy = false; notify(this.state); }
+		} catch (error) {
+			this.state.error = message(error);
+		} finally {
+			this.state.busy = false;
+			notify(this.state);
+		}
 	}
 
 	private isOfficialEndpoint(): boolean {
-		try { return new URL(this.plugin.settings.baseUrl).origin === "https://api.deepseek.com"; }
-		catch { return false; }
+		try {
+			return new URL(this.plugin.settings.baseUrl).origin === "https://api.deepseek.com";
+		} catch {
+			return false;
+		}
 	}
 
-	private renderResult(): void {
-		this.statusEl.setText(this.state.busy ? "正在请求，关闭弹窗后会继续；返回此面板可查看。" : this.state.error ? `请求失败：${this.state.error}` : this.state.info);
+	private renderStatusAndResult(): void {
+		this.statusEl.empty();
+		if (this.state.ocrProgress) {
+			const bar = this.statusEl.createDiv({ cls: "dsv-st-banner is-busy" });
+			bar.createSpan({ text: this.state.ocrProgress });
+			const stop = bar.createEl("button", { cls: "dsv-st-pill-btn", text: "停止" });
+			stop.addEventListener("click", () => {
+				this.state.ocrCancel = true;
+			});
+		} else if (this.state.busy) {
+			this.statusEl.createDiv({ cls: "dsv-st-banner is-busy", text: "DeepSeek 正在基于资料生成内容，关闭弹窗也会在后台完成…" });
+		} else if (this.state.error) {
+			this.statusEl.createDiv({ cls: "dsv-st-banner is-err", text: this.state.error });
+		} else if (this.state.info) {
+			this.statusEl.createDiv({ cls: "dsv-st-banner is-ok", text: this.state.info });
+		}
+
 		this.renderComponent?.unload();
 		this.renderComponent = null;
-		this.resultEl.empty();
+		this.resultHostEl.empty();
+
 		const result = this.state.result;
 		if (!result) return;
-		const usage = result.usage;
-		this.resultEl.createEl("p", { text: `请求模型 ${result.model} · 缓存命中 ${usage.hit} · 未命中 ${usage.miss} · 输出 ${usage.out} tokens（用量以接口返回为准）` });
-		if (!result.complete) this.resultEl.createEl("p", { text: `生成未确认完整结束（${result.finishReason}），内容可能截断。` });
-		if (result.partial && "coverage" in result) {
-			this.resultEl.createEl("p", { text: `按需读取覆盖：${result.coverage.map((item) => `${item.title} ${item.readChunks}/${item.totalChunks} 片段`).join("；")}。目录中的未完整读取片段仍可能发送开头预览，不能代表覆盖全文。` });
-		} else if (result.partial) {
-			const omitted = result.references.filter((ref) => !ref.passages.length).map((ref) => ref.title);
-			this.resultEl.createEl("p", { text: `资料过长，本次仅使用部分检索片段，不能代表已覆盖全文。${omitted.length ? `未发送正文的来源：${omitted.join("、")}。` : ""}` });
+
+		const body = this.resultHostEl.createDiv({ cls: "dsv-st-result-body" });
+		if (!result.complete) {
+			body.createDiv({ cls: "dsv-st-warn", text: `生成未确认完整结束（${result.finishReason}），内容可能截断。` });
 		}
-		if (result.citations.missing) this.resultEl.createEl("p", { text: "回答没有可识别的来源编号，请核对原文。" });
-		if (result.citations.invalid.length) this.resultEl.createEl("p", { text: `无效来源编号：${result.citations.invalid.map((n) => `[${n}]`).join(" ")}，请核对原文。` });
-		if (result.mindmap) this.resultEl.createEl("p", { text: result.mindmap.issues.length ? `思维导图基础检查未通过：${result.mindmap.issues.join("；")}。请修正后再使用。` : "思维导图基础检查通过，仍需检查实际渲染和内容。" });
-		this.resultEl.createEl("p", { text: "来源编号仅定位资料，是否支持对应结论仍需查看原文。" });
-		const rendered = this.resultEl.createDiv({ cls: "dsv-studio-markdown" });
+		if (result.mindmap && result.mindmap.issues.length) {
+			body.createDiv({ cls: "dsv-st-warn", text: `导图语法提醒：${result.mindmap.issues.join("；")}` });
+		}
+
+		const rendered = body.createDiv({ cls: "dsv-studio-markdown" });
 		const component = new Component();
 		component.load();
 		this.renderComponent = component;
 		void MarkdownRenderer.render(this.app, result.text, rendered, "", component).catch(() => rendered.setText(result.text));
-		for (const ref of result.citations.used) {
-			const details = this.resultEl.createEl("details");
-			details.createEl("summary", { text: `[${ref.number}] ${ref.title}${ref.location ? ` · ${ref.location}` : ""}` });
-			for (const passage of ref.passages) details.createEl("pre", { text: `片段 ${passage.index}（字符 ${passage.start}-${passage.end}）\n${passage.text}` });
+
+		// Clean citation block matching video screenshot
+		if (result.citations.used.length) {
+			const citeBox = body.createDiv({ cls: "dsv-st-cites" });
+			for (const ref of result.citations.used) {
+				const details = citeBox.createEl("details");
+				details.createEl("summary", { text: `[${ref.number}] ${ref.title}${ref.location ? ` · ${ref.location}` : ""}` });
+				for (const passage of ref.passages) {
+					details.createEl("pre", { text: passage.text });
+				}
+			}
 		}
-		const path = this.resultEl.createEl("input", { type: "text", placeholder: "新笔记路径，例如 工作台/学习指南.md" });
-		const sourceLabel = this.resultEl.createEl("label");
-		const asSource = sourceLabel.createEl("input", { type: "checkbox" });
-		sourceLabel.createSpan({ text: " 保存后加入资料袋" });
-		const save = this.resultEl.createEl("button", { text: "保存为新笔记" });
-		save.addEventListener("click", () => void this.saveResult(path.value, result, asSource.checked));
+
+		// Sticky bottom Save & Usage bar (matching video screenshot)
+		const saveBar = this.resultHostEl.createDiv({ cls: "dsv-st-savebar" });
+		const actionLabel =
+			this.state.activeTab === "qa"
+				? "问答笔记"
+				: STUDIO_CARDS.find((c) => c.action === this.state.activeAction)?.label ?? "资料笔记";
+		const firstTitle = this.state.pdfs[0]?.name || this.state.files[0]?.name || this.state.sources[0]?.title || actionLabel;
+		const defaultPath = `资料工作台/${safeBaseName(firstTitle)}-${actionLabel}-${todayStamp()}.md`;
+
+		const pathInput = saveBar.createEl("input", {
+			type: "text",
+			cls: "dsv-st-save-input",
+			value: defaultPath,
+			placeholder: "保存路径，例如 资料工作台/笔记.md",
+		});
+		const row = saveBar.createDiv({ cls: "dsv-st-save-row" });
+		const saveBtn = row.createEl("button", { cls: "dsv-st-primary-btn", text: "存为笔记" });
+		saveBtn.addEventListener("click", () => void this.saveResult(pathInput.value, result, true));
+
+		const usage = result.usage;
+		const totalIn = usage.hit + usage.miss;
+		const hitPct = totalIn > 0 ? Math.round((usage.hit / totalIn) * 100) : 0;
+		row.createSpan({
+			cls: "dsv-st-usage",
+			text: `缓存命中 ${hitPct}% · 输出 ${usage.out} tok · ${result.model}`,
+		});
 	}
 
 	private async saveResult(path: string, result: NotebookResult, asSource: boolean): Promise<void> {
-		if (!path.trim()) { new Notice("请填写新笔记路径"); return; }
+		const trimmed = path.trim();
+		if (!trimmed) {
+			new Notice("请填写新笔记路径");
+			return;
+		}
 		try {
-			const refs = result.citations.used.map((ref) => `[${ref.number}] ${ref.title}${ref.location ? ` · ${ref.location}` : ""}`).join("\n");
-			const omitted = result.references.filter((ref) => !ref.passages.length).map((ref) => ref.title);
-			const coverage = "coverage" in result ? result.coverage.map((item) => `${item.title} ${item.readChunks}/${item.totalChunks} 片段`).join("；") : "";
-			const warnings = [!result.complete ? `生成未确认完整结束（${result.finishReason}），内容可能截断。` : "", result.partial ? coverage ? `本次未覆盖全文。完整读取片段：${coverage}；未完整读取片段的开头预览可能已发送。` : `本次仅使用部分检索片段，未覆盖全文。${omitted.length ? `未发送正文的来源：${omitted.join("、")}。` : ""}` : "", result.citations.missing ? "回答未提供来源编号。" : "", result.citations.invalid.length ? `无效来源编号：${result.citations.invalid.map((n) => `[${n}]`).join(" ")}。` : "", result.mindmap?.issues.length ? `思维导图基础检查未通过：${result.mindmap.issues.join("；")}。` : ""].filter(Boolean).join("\n");
-			const notice = warnings ? `${warnings}\n\n` : "";
-			const content = `${notice}${result.text}${refs ? `\n\n## 资料来源\n\n${refs}` : ""}`;
-			const done = await applyOps(this.app, [{ kind: "write", mode: "create", path: path.trim(), content }]);
+			const refs = result.citations.used
+				.map((ref) => `[${ref.number}] ${ref.title}${ref.location ? ` · ${ref.location}` : ""}`)
+				.join("\n");
+			const content = `${result.text}${refs ? `\n\n## 资料来源\n\n${refs}` : ""}`;
+			const finalPath = /\.md$/i.test(trimmed) ? trimmed : `${trimmed}.md`;
+			const done = await applyOps(this.app, [{ kind: "write", mode: "create", path: finalPath, content }]);
+			this.state.info = `已存为笔记：${finalPath}`;
+			notify(this.state);
 			new Notice(done.join("\n"));
-			if (asSource) await this.addPath(/\.md$/i.test(path.trim()) ? path.trim() : `${path.trim()}.md`);
-		} catch (error) { new Notice(`保存失败：${message(error)}`); }
+			if (asSource) await this.addPath(finalPath);
+		} catch (error) {
+			new Notice(`保存失败：${message(error)}`);
+		}
 	}
 
-	private async enqueue(file: { name: string; slides: PptxSlide[] }): Promise<void> {
+	private async enqueue(file: PptEntry): Promise<void> {
 		try {
-			if (!file.slides.some((slide) => slide.text.trim() || slide.notes.trim())) throw new Error("没有可提取的文字；图片尚未识别");
-			const chunks = chunkPptxSlides(file.slides).map((chunk) => JSON.stringify({ text: chunk.text, baseUrl: this.plugin.settings.baseUrl, model: this.plugin.settings.model }));
+			if (!file.slides.some((slide) => slide.text.trim() || slide.notes.trim())) {
+				throw new Error("这份 PPT 幻灯片里没有可提取文字（可能是纯图片课件），请点右上角「整套 PPT 一键交给 DeepSeek」走官方图文解析。");
+			}
+			const chunks = chunkPptxSlides(file.slides, 12).map((chunk) =>
+				JSON.stringify({ text: chunk.text, baseUrl: this.plugin.settings.baseUrl, model: this.plugin.settings.model })
+			);
 			await this.plugin.jobs.enqueue("pptx-study", file.name, chunks);
-			new Notice("已入队，按整份 PPT 的文本逐批发送。");
-		} catch (error) { new Notice(`入队失败：${message(error)}`); }
+			this.state.error = "";
+			this.state.info = `已入队后台分层拆解：${file.name}（共 ${file.slides.length} 页 · ${chunks.length} 批）。现在可关掉弹窗继续看笔记，看右下角悬浮球进度环！`;
+			notify(this.state);
+			new Notice(this.state.info, 6000);
+		} catch (error) {
+			this.state.error = `入队失败：${message(error)}`;
+			notify(this.state);
+			new Notice(this.state.error, 8000);
+		}
 	}
 
 	private renderJobs(jobs: ReadonlyArray<Readonly<BackgroundJob>>): void {
+		if (!this.jobEl) return;
 		this.jobEl.empty();
 		if (this.plugin.jobs.storageError) {
-			this.jobEl.createEl("p", { text: `任务存储故障：${this.plugin.jobs.storageError}。运行中写入失败可尝试重试保存；如果是启动时加载失败，请检查并恢复任务文件后重启插件。` });
-			const retry = this.jobEl.createEl("button", { text: "重试保存（仅写入故障）" });
-			retry.addEventListener("click", () => void this.plugin.jobs.retryPersistence().catch((error: unknown) => new Notice(message(error))));
+			const errBox = this.jobEl.createDiv({ cls: "dsv-st-banner is-err" });
+			errBox.createSpan({ text: `任务存档出错：${this.plugin.jobs.storageError}` });
+			const retry = errBox.createEl("button", { cls: "dsv-st-pill-btn", text: "重试保存" });
+			retry.addEventListener("click", () =>
+				void this.plugin.jobs.retryPersistence().catch((error: unknown) => new Notice(message(error)))
+			);
 		}
-		if (!jobs.length) this.jobEl.createEl("p", { text: "暂无后台任务。" });
+		if (!jobs.length) return;
+
+		this.jobEl.createDiv({ cls: "dsv-st-sec-title", text: "后台分片任务" });
 		for (const job of jobs) {
-			const section = this.jobEl.createEl("details");
-			section.createEl("summary", { text: `${job.title} · ${job.status} · ${job.results.length}/${job.chunks.length}` });
-			if (job.kind === "pptx-study" && job.status === "completed") {
-				section.createEl("p", { text: "综合将再次发送所有分片提炼结果并可能产生费用；综合只依据分片结果，不代表原文逐页核对。" });
-				const synthesize = section.createEl("button", { text: "综合为学习总纲" });
-				synthesize.addEventListener("click", () => {
-					void this.plugin.jobs.enqueuePptxSynthesis(job.id).then(() => new Notice("已创建综合任务")).catch((error: unknown) => new Notice(message(error)));
-				});
-			}
-			if (job.error) section.createEl("p", { text: `错误：${job.error}` });
+			const card = this.jobEl.createDiv({ cls: "dsv-st-job-card" });
+			const pct = job.chunks.length > 0 ? Math.round((job.results.length / job.chunks.length) * 100) : 0;
+			const statusMap: Record<string, string> = {
+				queued: "排队中",
+				running: "后台处理中",
+				paused: "已暂停",
+				failed: "已中断",
+				completed: "已完成",
+				cancelled: "已取消",
+			};
+			const top = card.createDiv({ cls: "dsv-st-job-top" });
+			top.createSpan({ cls: "dsv-st-job-title", text: job.title });
+			top.createSpan({
+				cls: `dsv-st-job-badge is-${job.status}`,
+				text: `${statusMap[job.status] ?? job.status} · ${job.results.length}/${job.chunks.length} 批`,
+			});
+
+			const track = card.createDiv({ cls: "dsv-st-progress-track" });
+			const fill = track.createDiv({ cls: "dsv-st-progress-fill" });
+			fill.setCssProps?.({ width: `${pct}%` });
+
+			if (job.error) card.createDiv({ cls: "dsv-st-warn", text: `错误：${job.error}` });
+
+			const ctrls = card.createDiv({ cls: "dsv-st-source-actions" });
 			if (job.status === "running" || job.status === "queued") {
-				const pause = section.createEl("button", { text: "暂停" });
-				pause.addEventListener("click", () => void this.plugin.jobs.pause(job.id).catch((error: unknown) => new Notice(message(error))));
+				const pause = ctrls.createEl("button", { cls: "dsv-st-pill-btn", text: "暂停" });
+				pause.addEventListener("click", () =>
+					void this.plugin.jobs.pause(job.id).catch((error: unknown) => new Notice(message(error)))
+				);
 			}
 			if (job.status === "paused" || job.status === "failed") {
-				const resume = section.createEl("button", { text: "继续" });
-				resume.addEventListener("click", () => void this.plugin.jobs.resume(job.id).catch((error: unknown) => new Notice(message(error))));
+				const resume = ctrls.createEl("button", { cls: "dsv-st-pill-btn is-accent", text: "继续" });
+				resume.addEventListener("click", () =>
+					void this.plugin.jobs.resume(job.id).catch((error: unknown) => new Notice(message(error)))
+				);
 			}
 			if (job.status !== "completed" && job.status !== "cancelled") {
-				const cancel = section.createEl("button", { text: "取消" });
-				cancel.addEventListener("click", () => void this.plugin.jobs.cancel(job.id).catch((error: unknown) => new Notice(message(error))));
+				const cancel = ctrls.createEl("button", { cls: "dsv-st-pill-btn", text: "取消" });
+				cancel.addEventListener("click", () =>
+					void this.plugin.jobs.cancel(job.id).catch((error: unknown) => new Notice(message(error)))
+				);
 			}
-			job.results.forEach((result, index) => section.createEl("pre", { text: `第 ${index + 1} 批\n${result}` }));
+			if (job.kind === "pptx-study" && job.status === "completed") {
+				const synth = ctrls.createEl("button", { cls: "dsv-st-primary-btn is-sm", text: "综合为学习总纲" });
+				synth.addEventListener("click", () =>
+					void this.plugin.jobs
+						.enqueuePptxSynthesis(job.id)
+						.then(() => new Notice("已创建综合总纲任务，稍候即可保存"))
+						.catch((error: unknown) => new Notice(message(error)))
+				);
+			}
+
 			if (job.results.length) {
+				const details = card.createEl("details");
+				details.createEl("summary", { text: `查看已完成结果（${job.results.length} 批）` });
+				job.results.forEach((result, index) => details.createEl("pre", { text: `第 ${index + 1} 批\n${result}` }));
+
 				const synthesis = job.kind === "pptx-synthesis";
-				const path = section.createEl("input", { type: "text", placeholder: synthesis ? "综合结果笔记路径" : "分片结果笔记路径" });
-				const save = section.createEl("button", { text: synthesis ? "保存综合结果" : "保存已完成分片" });
+				const saveRow = card.createDiv({ cls: "dsv-st-save-row" });
+				const defaultPath = `资料工作台/${safeBaseName(job.title)}-${synthesis ? "总纲" : "分片"}-${todayStamp()}.md`;
+				const path = saveRow.createEl("input", { type: "text", cls: "dsv-st-save-input", value: defaultPath });
+				const save = saveRow.createEl("button", {
+					cls: "dsv-st-primary-btn is-sm",
+					text: synthesis ? "存综合笔记" : "存分片笔记",
+				});
 				save.addEventListener("click", () => {
-					if (!path.value.trim()) { new Notice("请填写新笔记路径"); return; }
-					const body = [`# ${job.title}`, synthesis ? "以下综合结果基于分片摘要，不能替代原文核对。" : `已完成 ${job.results.length}/${job.chunks.length} 批，以下为各批结果，未自动综合。`, ...job.results.map((result, index) => synthesis ? result : `## 第 ${index + 1} 批\n\n${result}`)].join("\n\n");
-					void applyOps(this.app, [{ kind: "write", mode: "create", path: path.value.trim(), content: body }]).then(() => new Notice("分片结果已保存")).catch((error: unknown) => new Notice(`保存失败：${message(error)}`));
+					const trimmed = path.value.trim();
+					if (!trimmed) {
+						new Notice("请填写笔记路径");
+						return;
+					}
+					const finalPath = /\.md$/i.test(trimmed) ? trimmed : `${trimmed}.md`;
+					const body = [
+						`# ${job.title}`,
+						synthesis
+							? "> 以下为基于分片摘要生成的综合学习总纲。"
+							: `> 共 ${job.chunks.length} 批，已完成 ${job.results.length} 批。`,
+						...job.results.map((r, idx) => (synthesis ? r : `## 第 ${idx + 1} 批\n\n${r}`)),
+					].join("\n\n");
+					void applyOps(this.app, [{ kind: "write", mode: "create", path: finalPath, content: body }])
+						.then(() => new Notice(`已保存：${finalPath}`))
+						.catch((error: unknown) => new Notice(`保存失败：${message(error)}`));
 				});
 			}
 		}

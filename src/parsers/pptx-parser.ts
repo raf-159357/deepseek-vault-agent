@@ -113,9 +113,10 @@ function paragraphs(doc: Document): string {
 }
 
 /** Throws rather than silently dropping unsupported or oversized source material. */
-export function parsePptx(input: ArrayBuffer | Uint8Array): PptxSlide[] {
+export function parsePptx(input: ArrayBuffer | Uint8Array, options: { skipMedia?: boolean } = {}): PptxSlide[] {
 	const data = input instanceof Uint8Array ? input : new Uint8Array(input);
 	if (data.byteLength > MAX_ARCHIVE_BYTES) throw new Error("PPTX exceeds the 50 MB input limit");
+	const skipMedia = options.skipMedia === true;
 	const checksums = centralChecksums(data);
 	let expanded = 0;
 	let entryIndex = 0;
@@ -123,8 +124,9 @@ export function parsePptx(input: ArrayBuffer | Uint8Array): PptxSlide[] {
 	const files = unzipSync(data, { filter: (entry) => {
 		const crc = checksums[entryIndex++];
 		if (crc === undefined) throw new Error("PPTX ZIP entry count mismatch");
+		const isMedia = /^ppt\/media\/[^/]+$/i.test(entry.name);
 		const wanted = entry.name === "ppt/presentation.xml" || entry.name === "ppt/_rels/presentation.xml.rels" ||
-			/^ppt\/(slides|notesSlides)\/(?:_rels\/)?[^/]+\.(?:xml|rels)$/.test(entry.name) || /^ppt\/media\/[^/]+$/.test(entry.name);
+			/^ppt\/(slides|notesSlides)\/(?:_rels\/)?[^/]+\.(?:xml|rels)$/i.test(entry.name) || (!skipMedia && isMedia);
 		if (!wanted) return false;
 		if (selected.has(entry.name)) throw new Error(`Duplicate PPTX entry: ${entry.name}`);
 		if (!Number.isSafeInteger(entry.size) || !Number.isSafeInteger(entry.originalSize) || entry.size < 0 || entry.originalSize < 0 || entry.size > MAX_ARCHIVE_BYTES) throw new Error(`Invalid PPTX entry size: ${entry.name}`);
@@ -148,11 +150,12 @@ export function parsePptx(input: ArrayBuffer | Uint8Array): PptxSlide[] {
 	return slideIds.map((slideId, index) => {
 		const id = slideId.getAttributeNS(OFFICE_REL, "id");
 		const slidePath = rels.find((rel) => rel.id === id && rel.type.endsWith("/slide"))?.target;
-		if (!slidePath || !/^ppt\/slides\/slide\d+\.xml$/.test(slidePath)) throw new Error(`Missing PPTX slide ${index + 1}`);
+		if (!slidePath || !/^ppt\/slides\/[^/]+\.xml$/i.test(slidePath)) throw new Error(`Missing PPTX slide ${index + 1}`);
 		const links = relationships(files, slidePath);
 		const notePath = links.find((rel) => rel.type.endsWith("/notesSlide"))?.target;
-		const images = links.filter((rel) => rel.type.endsWith("/image") && rel.target.startsWith("ppt/media/"))
+		const images = links.filter((rel) => rel.type.endsWith("/image") && /^ppt\/media\//i.test(rel.target))
 			.map((rel): PptxImage => {
+				if (skipMedia) return { path: rel.target, data: new Uint8Array() };
 				const image = files[rel.target];
 				if (!image) throw new Error(`Missing PPTX image ${rel.target}`);
 				return { path: rel.target, data: image };

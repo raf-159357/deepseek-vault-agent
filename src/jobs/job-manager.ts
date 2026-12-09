@@ -226,6 +226,10 @@ export class BackgroundJobManager {
 		const write = this.lane.tail.catch(() => undefined).then(async () => {
 			this.requireLoaded();
 			try {
+				const dir = this.path.slice(0, this.path.lastIndexOf("/"));
+				if (dir && typeof this.app.vault.adapter.mkdir === "function" && !(await this.app.vault.adapter.exists(dir))) {
+					await this.app.vault.adapter.mkdir(dir);
+				}
 				await this.app.vault.adapter.write(this.path, snapshot);
 				this.storageFault = null;
 			} catch (error) {
