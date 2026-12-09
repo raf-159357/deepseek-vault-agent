@@ -1,6 +1,6 @@
 # DeepSeek Vault Agent
 
-> Local v1.0 development build: users can send a complete PPT/PPTX to the official DeepSeek API for text and figure parsing without cropping slides individually. The file may contain hidden material; parsing and generation may incur charges and results need review. Local text and chunk workflows are also available. Desktop and mobile end-to-end acceptance is still pending. Older pricing examples below are historical.
+> **v1.0.4 released** — Includes Whole PPT/PPTX parsing & background chunk queue with floating progress ring, Notebook Studio 6-pack workbench, two-stage photo archiving (zero contamination on existing notes), six built-in skills (including **Thinking Framework Extraction**), Android WebView modal & mobile file-picker fixes, and official MIT third-party attributions. Older pricing examples below are historical.
 
 **Say one sentence — it searches the web, reads the links, and writes the note.** A **mobile-first** AI agent for Obsidian on **iPhone and Android**, running on your own DeepSeek API key. It does run on desktop as well, but phones are what it was built for — that is the case it solves: no laptop at hand.
 
@@ -29,7 +29,7 @@ This one is built the other way round. The phone is the target; the desktop is w
 What "phone-first" means here, concretely:
 
 - **No server of any kind.** No localhost, no bridge, no companion app, no sync daemon. One HTTPS connection to DeepSeek, from the WebView, with your key.
-- **Capture is one gesture from anywhere.** A floating button that follows you across the app (tap for an instruction, long-press for a voice note, drag it where your thumb rests), plus Back Tap, the lock-screen widget, the Action button, or a Shortcuts automation.
+- **Capture is one gesture from anywhere.** A floating button that follows you across the app (single tap opens AI Instruction with built-in voice recording; drag anywhere you like and its position persists), plus Back Tap, the lock-screen widget, the Action button, or a Shortcuts automation.
 - **The camera is a first-class input, not an attachment menu.** Photograph the projector, drag the four corners around the slide, keep that and drop the classroom. Only the framed part is uploaded — and if you tick the box, only that part is saved into the note.
 - **Long tasks and recovery.** Step limits are configurable. The confirmation queue is saved to the plugin directory when possible; persistence failures and in-memory images lost on restart can prevent full recovery.
 - **Everything is reachable with a thumb.** Full-width rows, 34 px minimum targets, safe-area padding, the crop sheet laid out for one hand, dialogs that stay open so the next instruction is one tap away.
@@ -64,17 +64,35 @@ Both dialogs support camera and photo library input with cropping. If saving is 
 
 Vision is only available on `deepseek-flash`; if you picked `deepseek-v4-pro`, that single request switches to Flash automatically and tells you so.
 
-## Status: what works, what doesn't (0.8.0)
+## Quick start & how to launch (v1.0.4)
+
+1. **Install Obsidian** from the App Store / Android app store (or desktop) and open your vault.
+2. **Install `deepseek-vault-agent`**:
+   - **Community Plugins**: *Settings → Community plugins → Browse* → search **`deepseek-vault-agent`** → Install & Enable (or install via BRAT using `raf-159357/deepseek-vault-agent`, or drop `main.js`, `manifest.json`, `styles.css` from [Releases](https://github.com/raf-159357/deepseek-vault-agent/releases/tag/1.0.4) into `.obsidian/plugins/deepseek-vault-agent/`).
+3. **Add your DeepSeek API key**: *Settings → DeepSeek Vault Agent* → paste your key and tap **Test connection**.
+4. **Launch anytime**:
+   - **Mobile**: Tap the **floating mascot button** (bottom-right) to open **AI Instruction** (voice, camera/gallery, skills, and the **Studio** button are all inside one panel), or run *Open Notebook Studio* from the command palette.
+   - **Desktop**: Click the **Sparkles** icon in the left ribbon, or use Command Palette (`AI instruction` / `Open Notebook Studio`).
+
+## Status: what works, what doesn't (1.0.4)
 
 Written down honestly, because a marketplace listing that over-promises is worse than a short one.
 
 **Works today, on iPhone and Android as well as desktop**
 
-- **Three built-in functions, bundled with the plugin** — pick one, then shoot or type:
-  - **Study** — one concept, fully taken apart: what it is / why it matters / an analogy / step-by-step mechanism / a process diagram / a cross-note graph / self-test with folded answers / further reading / open questions.
-  - **Paper** — hand it a DOI: resolves via `doi.org`, falls back to PMC or arXiv behind paywalls; draws the method flow; every number carries its source; **the discussion is kept whole**; ends with three self-test questions.
-  - **Journal** — date heading, one hero photo, three short lines, tags. Landscape photos get the scene described before the feeling.
-- **Project MOC per function**: the agent reads the MOC first, appends to the matching section, and drops a `[[backlink]]` — notes grow chapter by chapter instead of piling up.
+- **Notebook Studio & Whole PPT/PPTX processing**:
+  - **One-click whole PPT/PPTX**: Upload a complete `.ppt`/`.pptx` directly to the official DeepSeek API for text & figure Q&A or page-by-page OCR, **or** queue local `.pptx` text chunks to run in the background while you close the dialog and keep reading (progress tracks live on the floating button's ring).
+  - **Multi-source Studio 6-pack**: Combine vault notes, `.pptx`/`.pdf`/`.md`/`.txt`/`.csv` files (both from local storage and directly from your vault), and URLs/DOIs to generate a **Study Guide**, **Briefing**, **FAQ**, **Timeline**, **Mind Map**, or **Quiz & Flashcards** with source citations.
+- **Six built-in skills, bundled with the plugin** — swipe the top skill bar, then shoot, attach, or type:
+  - **Study (`学习拆解`)** — breaks one concept down: what it is / why it matters / analogy / mechanism / process diagram / cross-note graph / folded self-test / further reading.
+  - **Exam Review (`期末复习`)** — six-step exam prep with high-yield points, comparison tables, mnemonics, error-prone traps, and practice flashcards.
+  - **Paper (`文献拆解`)** — hand it a DOI or PDF: resolves metadata (journal/IF/evidence level), draws a Mermaid method flowchart, anchors every number to its source, preserves the full discussion, and adds self-test questions.
+  - **Journal (`手帐打卡`)** — editorial polaroid layout (`dsv-journal` CSS snippet included), mood/lighting caption, meal calorie estimate (optional), and automatic `[[backlink]]` + Journal MOC update.
+  - **Thinking Framework Extraction (`思维框架提取`)** — tell it a domain or thinker (e.g., ask for an authoritative specialist in gastroenterology or Charlie Munger to critique your note); it recommends experts if you aren't sure, searches public primary sources (papers, talks, interviews), distills a 5-part reusable perspective card (`Core Mental Models` / `Decision Heuristics` / `Expression DNA` / `Anti-Patterns` / `Honest Boundaries`) into `思维顾问/{name}-视角.md`, and lets you invoke that card anytime to review or score your notes. *(Design inspired by the MIT open-source project [alchaincyf/nuwa-skill](https://github.com/alchaincyf/nuwa-skill) by Huashu, rewritten as a lightweight Obsidian Vault workflow — see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).)*
+  - **Free (`其他`)** — open-ended vault agent without a fixed template.
+- **Two-stage photo staging & zero contamination**: Photos attached inside an existing note stay staged in memory until you confirm the write; creating a new note archives images cleanly into the new note's `assets/YYYY-MM/` folder without touching the original note.
+- **Project MOC per skill**: Reads your MOC first, appends cleanly, and inserts `[[backlinks]]` so notes grow into a connected graph.
+- **Android & mobile reliability fixes (1.0.2–1.0.4)**: Removed the accidental 550ms long-press voice redirect on the floating button, added `revealModal()` / `.dsv-nofx` so modals never freeze off-screen on Android WebView, and hardened mobile file picking + direct vault `.pptx`/`.pdf` reading in Notebook Studio.
 - **Cross-note graph**: searches your vault first and draws related older notes into the mermaid.
 - Voice → note, all four modes, with a preview before anything is written.
 - DeepSeek speech-to-text inside the dialog (120 s per clip), or the system keyboard's dictation.
