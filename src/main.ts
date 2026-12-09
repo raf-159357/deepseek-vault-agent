@@ -1,4 +1,4 @@
-import { MarkdownView, Notice, Platform, Plugin, TFile } from "obsidian";
+import { MarkdownView, Modal, Notice, Platform, Plugin, TFile } from "obsidian";
 import { DEFAULT_SETTINGS, DeepSeekVoiceSettings, normalizeSettings, VoiceNotesSettingTab } from "./settings";
 import { buildContext, VoiceModal, VoiceModalOptions } from "./ui/voice-modal";
 import { AgentModal, AgentModalOptions } from "./ui/agent-modal";
@@ -254,6 +254,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 	 * 手机上的悬浮按钮：点一下直接进新版 AI 指令（内含语音按钮），按住可拖动位置。
 	 * 彻底移除 550ms 长按跳旧版语音弹窗的逻辑，避免安卓 WebView 吞 pointerup 或微长按误跳旧版。
 	 */
+
 	syncFab(): void {
 		const shouldShow = Platform.isMobile && this.settings.floatingButton;
 		if (!shouldShow) {
@@ -340,6 +341,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		this.registerInterval(wanderTimer);
 
 		el.addEventListener("pointerdown", (evt: PointerEvent) => {
+			const hit = activeDocument.elementFromPoint(evt.clientX, evt.clientY) as HTMLElement | null;
 			if (activePointerId !== null) return;
 			activePointerId = evt.pointerId;
 			dragging = false;
@@ -407,7 +409,9 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			if (!moved) openAgentOnce();
 		};
 
-		el.addEventListener("pointerup", finish);
+		el.addEventListener("pointerup", (evt: PointerEvent) => {
+			finish(evt);
+		});
 		el.addEventListener("pointercancel", (evt: PointerEvent) => {
 			if (activePointerId !== null && evt.pointerId !== activePointerId) return;
 			releaseCapture(evt.pointerId);
@@ -484,10 +488,44 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			autoSubmit: options.autoSubmit,
 		});
 		modal.open();
+		this.revealModal(modal);
 	}
 
 	openNotebook(): void {
 		new NotebookModal(this.app, this).open();
+	}
+
+	/**
+	 * 安卓 WebView 上弹窗"打开了却看不见"的兜底。
+	 * Obsidian 给 .modal 的入场动画用的是 transform: translateY(100%)，
+	 * 这台 vivo（Android 12 / vivo WebView）上动画经常卡在起点不往下走，
+	 * 弹窗就被顶在视口下方 802px 处——DOM 在、事件都到了，就是肉眼看不见。
+	 * 这里强制把它收回视口：先刷一次布局让动画起步，再检查几何，异常就抹掉 transform。
+	 */
+	private revealModal(modal: Modal): void {
+		const el = modal.modalEl as HTMLElement | undefined;
+		if (!el || typeof el.getBoundingClientRect !== "function") return;
+		const fix = (): void => {
+			try {
+				const r = el.getBoundingClientRect();
+				const vh = typeof window !== "undefined" ? window.innerHeight || 0 : 0;
+				if (!vh || !r) return;
+				if (r.height === 0 || r.top > vh * 0.5 || r.bottom < 0) {
+					// 用 class 而不是 inline style：CSS 里带 !important 才压得住 CSS 动画
+					el.classList?.add("dsv-nofx");
+				}
+			} catch {
+				/* 真机兜底失败也不能影响正常弹窗 */
+			}
+		};
+		void el.offsetHeight;
+		fix();
+		if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+			window.requestAnimationFrame(() => {
+				fix();
+				if (typeof window.setTimeout === "function") window.setTimeout(fix, 150);
+			});
+		}
 	}
 
 	async openAgent(options: AgentModalOptions): Promise<void> {
@@ -498,6 +536,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 				autoRun: options.autoRun,
 			});
 			modal.open();
+			this.revealModal(modal);
 		} catch (err) {
 			new Notice(`AI 指令启动失败：${err instanceof Error ? err.message : String(err)}`, 8000);
 		}

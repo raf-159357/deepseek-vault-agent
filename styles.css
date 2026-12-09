@@ -2171,3 +2171,9 @@
 	inset: -14px;
 	border-radius: 50%;
 }
+
+/* —— 真机兜底：安卓 WebView 上弹窗的入场 transform 偶尔停在 translateY(100%)，
+   弹窗被顶在视口下方 802px 处，"点了像没反应"。这个 class 用 !important 压过动画。 —— */
+.dsv-modal.dsv-nofx {
+	transform: none !important;
+}
