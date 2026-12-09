@@ -1,6 +1,14 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **0.7.2**
+Everything needed to submit version **1.0.4**
+
+- **Mobile Notebook Studio file picker fixed**: Switched local file picking to the body-mounted `dsv-file-input` pattern proven on iOS/Android, removed the `.md` extension `accept` filter on mobile that broke Android WebView `onShowFileChooser`, and added extension + MIME + ZIP/PDF magic-byte detection (`WholePptModal` hardened as well).
+- **Direct Vault PPTX / PDF picker**: Notebook Studio now lists and reads `.pptx`, `.pdf`, `.md`, `.txt`, and `.csv` files directly from the vault via `vault.readBinary()`, bypassing mobile WebView file-picker quirks completely.
+- **"Add current note" fixed on mobile**: Captures the active note before opening `NotebookModal` (including when opened from `AgentModal`) with multi-level fallback and immediate inline status feedback.
+- **Android modal visibility safeguard**: Extended `revealModal()` and `.dsv-studio-modal.dsv-nofx` to `NotebookModal` and `WholePptModal`.
+- **Open-source notices**: Added MIT attribution and license text in `THIRD-PARTY-NOTICES.md` and READMEs acknowledging `alchaincyf/nuwa-skill` as inspiration for the lightweight Thinking Framework Extraction skill.
+
+**0.7.2**
 
 - Cache work that goes beyond "we put the static part first": the note being edited now lives in its own message so repeated edits of the same note hit cache from the second pass; duplicate reads inside one run are answered with a pointer instead of the text; tool output is capped at 9k characters keeping the tail, because it is re-sent on every later step.
 - Settings show a running tally (requests, cache hit rate of all input, spent, saved) with a reset.

@@ -19,18 +19,33 @@ interface StudioState {
 	result: NotebookResult | null;
 	busy: boolean;
 	error: string;
+	info: string;
 	counter: number;
 	listeners: Set<() => void>;
 }
 const sessions = new WeakMap<DeepSeekVoicePlugin, StudioState>();
 const MAX_SESSION_MEDIA = 48 * 1024 * 1024;
+const SUPPORTED_VAULT_EXTS = new Set(["md", "pptx", "pdf", "txt", "csv"]);
 function session(plugin: DeepSeekVoicePlugin): StudioState {
 	let state = sessions.get(plugin);
 	if (!state) {
-		state = { sources: [], files: [], pdfs: [], result: null, busy: false, error: "", counter: 0, listeners: new Set() };
+		state = { sources: [], files: [], pdfs: [], result: null, busy: false, error: "", info: "", counter: 0, listeners: new Set() };
 		sessions.set(plugin, state);
 	}
 	return state;
+}
+function detectFileKind(name: string, mime: string, bytes: Uint8Array): "pptx" | "pdf" | "text" | null {
+	const ext = name.includes(".") ? name.split(".").pop()?.toLowerCase() ?? "" : "";
+	if (ext === "pptx") return "pptx";
+	if (ext === "pdf") return "pdf";
+	if (ext === "md" || ext === "txt" || ext === "csv") return "text";
+	const lowerMime = mime.toLowerCase();
+	if (lowerMime.includes("presentationml") || lowerMime.includes("powerpoint")) return "pptx";
+	if (lowerMime === "application/pdf") return "pdf";
+	if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) return "pptx";
+	if (bytes.length >= 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d) return "pdf";
+	if (lowerMime.startsWith("text/") || lowerMime === "application/csv") return "text";
+	return null;
 }
 function notify(state: StudioState): void { for (const listener of state.listeners) listener(); }
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
@@ -58,7 +73,7 @@ export class NotebookModal extends Modal {
 	private renderComponent: Component | null = null;
 	private readonly update = (): void => { this.renderSources(); this.renderResult(); };
 
-	constructor(app: App, private readonly plugin: DeepSeekVoicePlugin) {
+	constructor(app: App, private readonly plugin: DeepSeekVoicePlugin, private readonly initialFile: TFile | null = null) {
 		super(app);
 		this.state = session(plugin);
 	}
@@ -70,20 +85,22 @@ export class NotebookModal extends Modal {
 		root.createEl("h2", { text: "资料工作台" });
 		root.createEl("p", { text: "点击生成会将勾选的资料内容发送到当前设置的 API。整套 PPT 可直接交给 DeepSeek 处理，无需逐页裁剪。PDF 单页识别可手动发起；结果请核对原文。" });
 		const wholePpt = root.createEl("button", { cls: "mod-cta", text: "整套 PPT 一键交给 DeepSeek" });
-		wholePpt.addEventListener("click", () => new WholePptModal(this.app, this.plugin).open());
+		wholePpt.addEventListener("click", () => {
+			const whole = new WholePptModal(this.app, this.plugin);
+			whole.open();
+			this.plugin.revealModal?.(whole);
+		});
 		const controls = root.createDiv({ cls: "dsv-studio-controls" });
 		const current = controls.createEl("button", { text: "添加当前笔记" });
 		current.addEventListener("click", () => void this.addCurrent());
-		const search = controls.createEl("input", { type: "search", placeholder: "按路径搜索库内笔记" });
+		const search = controls.createEl("input", { type: "search", placeholder: "按路径搜索库内笔记或 PPTX/PDF" });
 		this.vaultSelect = controls.createEl("select");
 		search.addEventListener("input", () => this.populateNotes(search.value));
-		const add = controls.createEl("button", { text: "添加所选笔记" });
+		const add = controls.createEl("button", { text: "添加所选库内资料" });
 		add.addEventListener("click", () => void this.addPath(this.vaultSelect.value));
 		this.populateNotes("");
-		const fileLabel = controls.createEl("label", { text: "添加本地资料（PPTX 为本地文本分片）" });
-		const input = fileLabel.createEl("input", { type: "file" });
-		input.accept = ".md,.txt,.csv,.pptx,.pdf";
-		input.addEventListener("change", () => void this.addFile(input));
+		const localBtn = controls.createEl("button", { text: "选择本地文件（PPTX / PDF / 文本）" });
+		localBtn.addEventListener("click", () => this.pickLocalFile());
 		const web = root.createDiv({ cls: "dsv-studio-web" });
 		web.createEl("p", { text: "网页地址或 DOI 会发送给当前配置的服务抓取，需要开启联网功能。提取内容可能被截断，也不代表已获取全文。" });
 		const webInput = web.createEl("input", { type: "text", placeholder: "网页 URL 或 DOI（例如 10.1000/example）" });
@@ -136,69 +153,176 @@ export class NotebookModal extends Modal {
 	private populateNotes(query: string): void {
 		this.vaultSelect.empty();
 		const term = query.trim().toLowerCase();
-		for (const file of this.app.vault.getMarkdownFiles().filter((f) => f.path.toLowerCase().includes(term)).slice(0, 200)) {
+		const vaultFiles = typeof this.app.vault.getFiles === "function"
+			? this.app.vault.getFiles()
+			: this.app.vault.getMarkdownFiles();
+		const all = vaultFiles
+			.filter((f) => SUPPORTED_VAULT_EXTS.has((f.extension ?? "md").toLowerCase()) && f.path.toLowerCase().includes(term))
+			.sort((a, b) => {
+				const aDoc = a.extension.toLowerCase() === "pptx" || a.extension.toLowerCase() === "pdf" ? 0 : 1;
+				const bDoc = b.extension.toLowerCase() === "pptx" || b.extension.toLowerCase() === "pdf" ? 0 : 1;
+				return aDoc - bDoc || a.path.localeCompare(b.path);
+			})
+			.slice(0, 200);
+		for (const file of all) {
 			this.vaultSelect.createEl("option", { value: file.path, text: file.path });
 		}
 	}
 
+	private resolveCurrentNote(): TFile | null {
+		const active = this.app.workspace.getActiveFile();
+		if (active && active.extension === "md") return active;
+		if (this.initialFile && this.initialFile.extension === "md") return this.initialFile;
+		const mostRecent = (this.app.workspace as unknown as { getMostRecentLeaf?: () => { view?: { file?: unknown } } | null })
+			.getMostRecentLeaf?.()?.view?.file;
+		if (mostRecent instanceof TFile && mostRecent.extension === "md") return mostRecent;
+		const recent = this.app.workspace.getLastOpenFiles?.() ?? [];
+		for (const path of recent) {
+			const candidate = this.app.vault.getAbstractFileByPath(path);
+			if (candidate instanceof TFile && candidate.extension === "md") return candidate;
+		}
+		return null;
+	}
+
 	private async addCurrent(): Promise<void> {
-		const file = this.app.workspace.getActiveFile();
-		if (!file || file.extension !== "md") { new Notice("当前没有打开的 Markdown 笔记"); return; }
+		const file = this.resolveCurrentNote();
+		if (!file) {
+			this.state.error = "";
+			this.state.info = "当前没有打开的 Markdown 笔记，请在下方选择库内资料。";
+			notify(this.state);
+			new Notice("当前没有打开的 Markdown 笔记");
+			return;
+		}
 		await this.addPath(file.path);
 	}
 
 	private async addPath(path: string): Promise<void> {
 		try {
 			const file = this.app.vault.getAbstractFileByPath(path);
-			if (!(file instanceof TFile) || file.extension !== "md") throw new Error("请选择库内 Markdown 笔记");
-			const id = `vault:${file.path}`;
-			const source = { id, title: file.basename, location: file.path, content: await this.app.vault.cachedRead(file), enabled: true };
-			this.state.sources = this.state.sources.filter((item) => item.id !== id).concat(source);
+			if (!(file instanceof TFile)) throw new Error("请选择库内资料文件");
+			const ext = file.extension.toLowerCase();
+			if (ext === "md" || ext === "txt" || ext === "csv") {
+				const id = `vault:${file.path}`;
+				const content = await this.app.vault.cachedRead(file);
+				const source = { id, title: file.basename, location: file.path, content, enabled: true };
+				this.state.sources = this.state.sources.filter((item) => item.id !== id).concat(source);
+				this.state.error = "";
+				this.state.info = `已加入资料袋：${file.basename}（${content.length} 字）`;
+				notify(this.state);
+				new Notice(this.state.info);
+				return;
+			}
+			if (ext === "pptx" || ext === "pdf") {
+				const buf = await this.app.vault.readBinary(file);
+				await this.ingestFileData(file.name, "", new Uint8Array(buf));
+				return;
+			}
+			throw new Error("请选择库内 Markdown、TXT、CSV、PPTX 或 PDF 文件");
+		} catch (error) {
+			this.state.error = message(error);
 			notify(this.state);
-		} catch (error) { new Notice(message(error)); }
+			new Notice(message(error));
+		}
 	}
 
-	private async addFile(input: HTMLInputElement): Promise<void> {
-		const file = input.files?.[0];
-		input.value = "";
+	/**
+	 * 移动端兼容的本地文件选择：复用 src/image.ts 已在 iOS/Android 验证过的 body 挂载 + 同步 click 模式；
+	 * 安卓 WebView 对含 .md 的扩展名 accept 过滤容易失效或不回传文件，因此移动端放开 accept，在 JS 内按后缀与文件头校验。
+	 */
+	private pickLocalFile(): void {
+		const input = activeDocument.createElement("input");
+		input.type = "file";
+		input.multiple = false;
+		const isMobileUi = !!activeDocument.body?.classList?.contains("is-mobile");
+		if (!isMobileUi) {
+			input.accept = ".md,.txt,.csv,.pptx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,text/csv,text/markdown";
+		}
+		input.addClass("dsv-file-input");
+		activeDocument.body.appendChild(input);
+
+		let cleaned = false;
+		let focusTimer: number | null = null;
+		const cleanup = () => {
+			if (cleaned) return;
+			cleaned = true;
+			if (focusTimer !== null) {
+				window.clearTimeout(focusTimer);
+				focusTimer = null;
+			}
+			window.removeEventListener("focus", onFocus);
+			input.remove();
+		};
+		const onFocus = () => {
+			if (focusTimer !== null) window.clearTimeout(focusTimer);
+			focusTimer = window.setTimeout(() => {
+				if (!input.files || input.files.length === 0) cleanup();
+			}, 1200);
+		};
+		input.addEventListener("change", () => {
+			const picked = input.files?.[0] ?? null;
+			void this.handlePickedLocalFile(picked).finally(cleanup);
+		});
+		window.addEventListener("focus", onFocus);
+		input.click();
+	}
+
+	private async handlePickedLocalFile(file: File | null): Promise<void> {
 		if (!file) return;
 		try {
-			const extension = file.name.split(".").pop()?.toLowerCase();
-			if (extension === "pptx") {
-				if (file.size > 50 * 1024 * 1024) throw new Error("PPTX 超过 50 MB");
-				const slides = parsePptx(await file.arrayBuffer());
-				const mediaBytes = slides.reduce((sum, slide) => sum + slide.images.reduce((total, image) => total + image.data.length, 0), 0);
-				if (this.mediaBytes() + mediaBytes > MAX_SESSION_MEDIA) throw new Error("资料袋中的 PDF 和 PPT 图片总量超过 48 MiB，请先移除文件入口");
-				const identifier = `file:${++this.state.counter}`;
-				this.state.sources.push(...slides.map((slide) => ({
-					id: `${identifier}:page:${String(slide.page).padStart(5, "0")}`,
-					title: `${file.name} 第 ${slide.page} 页`, location: `${file.name} 第 ${slide.page} 页`,
-					content: [slide.text, slide.notes ? `备注：\n${slide.notes}` : ""].filter(Boolean).join("\n"), enabled: true,
-				})));
-				// Keep page and image counts, but do not keep or individually upload embedded media.
-				this.state.files.push({ name: file.name, slides: slides.map((slide) => ({ ...slide, images: slide.images.map((image) => ({ path: image.path, data: new Uint8Array() })) })) });
-				const empty = slides.filter((slide) => !slide.text.trim() && !slide.notes.trim()).length;
-				new Notice(`已读取 ${slides.length} 页文本与备注，其中 ${empty} 页无可提取文字。图片未识别。`);
-			} else if (extension === "pdf") {
-				if (file.size > 50 * 1024 * 1024) throw new Error("PDF 超过 50 MB");
-				if (this.mediaBytes() + file.size > MAX_SESSION_MEDIA) throw new Error("资料袋中的 PDF 和 PPT 图片总量超过 48 MiB，请先移除文件入口");
-				const bytes = new Uint8Array(await file.arrayBuffer());
-				const result = await parsePdf(bytes);
-				this.state.pdfs.push({ name: file.name, bytes, pages: result.pages.length });
-				const identifier = `file:${++this.state.counter}`;
-				this.state.sources.push(...result.pages.map((page) => ({
-					id: `${identifier}:page:${String(page.page).padStart(5, "0")}`,
-					title: `${file.name} 第 ${page.page} 页`, location: `${file.name} 第 ${page.page} 页`,
-					content: page.text, enabled: !!page.text.trim(),
-				})));
-				new Notice(`已读取 ${result.pages.length} 页 PDF，${result.emptyPages.length} 页无可提取文字；扫描页需 OCR，文字与图表可能提取不完整。`);
-			} else {
-				if (!extension || !["md", "txt", "csv"].includes(extension)) throw new Error("不支持该文件格式");
-				if (file.size > 2 * 1024 * 1024) throw new Error("文本文件超过 2 MB");
-				this.state.sources.push({ id: `file:${++this.state.counter}`, title: file.name, location: file.name, content: await file.text(), enabled: true });
-			}
+			const buf = await file.arrayBuffer();
+			await this.ingestFileData(file.name || "未命名文件", file.type || "", new Uint8Array(buf));
+		} catch (error) {
+			this.state.error = `读取失败：${message(error)}`;
 			notify(this.state);
-		} catch (error) { new Notice(`读取失败：${message(error)}`); }
+			new Notice(`读取失败：${message(error)}`);
+		}
+	}
+
+	private async ingestFileData(name: string, mime: string, bytes: Uint8Array): Promise<void> {
+		const kind = detectFileKind(name, mime, bytes);
+		if (!kind) throw new Error("不支持该文件格式（支持 PPTX / PDF / MD / TXT / CSV）");
+		if (kind === "pptx") {
+			if (bytes.byteLength > 50 * 1024 * 1024) throw new Error("PPTX 超过 50 MB");
+			const slides = parsePptx(bytes);
+			const mediaBytes = slides.reduce((sum, slide) => sum + slide.images.reduce((total, image) => total + image.data.length, 0), 0);
+			if (this.mediaBytes() + mediaBytes > MAX_SESSION_MEDIA) throw new Error("资料袋中的 PDF 和 PPT 图片总量超过 48 MiB，请先移除文件入口");
+			const identifier = `file:${++this.state.counter}`;
+			this.state.sources.push(...slides.map((slide) => ({
+				id: `${identifier}:page:${String(slide.page).padStart(5, "0")}`,
+				title: `${name} 第 ${slide.page} 页`, location: `${name} 第 ${slide.page} 页`,
+				content: [slide.text, slide.notes ? `备注：\n${slide.notes}` : ""].filter(Boolean).join("\n"), enabled: true,
+			})));
+			// Keep page and image counts, but do not keep or individually upload embedded media.
+			this.state.files.push({ name, slides: slides.map((slide) => ({ ...slide, images: slide.images.map((image) => ({ path: image.path, data: new Uint8Array() })) })) });
+			const empty = slides.filter((slide) => !slide.text.trim() && !slide.notes.trim()).length;
+			this.state.error = "";
+			this.state.info = `已读取 ${slides.length} 页文本与备注（${empty} 页无可提取文字，图片未识别）。`;
+			notify(this.state);
+			new Notice(this.state.info);
+		} else if (kind === "pdf") {
+			if (bytes.byteLength > 50 * 1024 * 1024) throw new Error("PDF 超过 50 MB");
+			if (this.mediaBytes() + bytes.byteLength > MAX_SESSION_MEDIA) throw new Error("资料袋中的 PDF 和 PPT 图片总量超过 48 MiB，请先移除文件入口");
+			const result = await parsePdf(bytes);
+			this.state.pdfs.push({ name, bytes, pages: result.pages.length });
+			const identifier = `file:${++this.state.counter}`;
+			this.state.sources.push(...result.pages.map((page) => ({
+				id: `${identifier}:page:${String(page.page).padStart(5, "0")}`,
+				title: `${name} 第 ${page.page} 页`, location: `${name} 第 ${page.page} 页`,
+				content: page.text, enabled: !!page.text.trim(),
+			})));
+			this.state.error = "";
+			this.state.info = `已读取 ${result.pages.length} 页 PDF（${result.emptyPages.length} 页无可提取文字；扫描页需 OCR）。`;
+			notify(this.state);
+			new Notice(this.state.info);
+		} else {
+			if (bytes.byteLength > 2 * 1024 * 1024) throw new Error("文本文件超过 2 MB");
+			const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+			this.state.sources.push({ id: `file:${++this.state.counter}`, title: name, location: name, content: text, enabled: true });
+			this.state.error = "";
+			this.state.info = `已加入资料袋：${name}（${text.length} 字）`;
+			notify(this.state);
+			new Notice(this.state.info);
+		}
 	}
 
 	private mediaBytes(): number {
@@ -327,7 +451,7 @@ export class NotebookModal extends Modal {
 	}
 
 	private renderResult(): void {
-		this.statusEl.setText(this.state.busy ? "正在请求，关闭弹窗后会继续；返回此面板可查看。" : this.state.error ? `请求失败：${this.state.error}` : "");
+		this.statusEl.setText(this.state.busy ? "正在请求，关闭弹窗后会继续；返回此面板可查看。" : this.state.error ? `请求失败：${this.state.error}` : this.state.info);
 		this.renderComponent?.unload();
 		this.renderComponent = null;
 		this.resultEl.empty();

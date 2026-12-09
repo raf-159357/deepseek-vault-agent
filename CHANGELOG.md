@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.4 — 2026-12-09
+
+### 修复（移动端资料工作台 & 弹窗兜底）
+
+- **移动端资料工作台「选择本地文件」不回传修复**：替换原 `<label><input type="file" accept=".md,...">` 写法，改为复用已在 iOS / Android 真机验证过的 `body` 挂载 + 按钮同步触发模式；移动端放开会触发安卓 WebView `onShowFileChooser` 异常过滤的 `.md` 扩展名 `accept`，在 JS 内通过扩展名 + MIME + ZIP/PDF 文件头魔数校验兜底。
+- **库内资料选择器升级支持 PPTX / PDF**：资料工作台的库内资料搜索与下拉框现支持直接选择并读取库内的 `.pptx`、`.pdf`、`.md`、`.txt`、`.csv` 文件（走原生 `vault.readBinary()`），手机端把课件放进库内即可 100% 绕开系统文件选择器解析入队。
+- **「添加当前笔记」不进资料袋修复**：打开资料工作台（含从 AI 指令弹窗内二次唤起）时提前捕获当前笔记并增加四级回退（当前文件 → 传入笔记 → 最近活跃叶 → 最近打开笔记），并在工作台状态栏内给出即时反馈。
+- **资料工作台与整份 PPT 弹窗防卡屏**：为 `NotebookModal` 与 `WholePptModal` 补全 `revealModal()` 与 `.dsv-studio-modal.dsv-nofx`，避免安卓 WebView 入场动画停在视口外。
+
+### 文档与致谢
+
+- 在 `THIRD-PARTY-NOTICES.md`、`README.md` 与 `README.zh-CN.md` 补全对开源项目 `alchaincyf/nuwa-skill`（MIT）的灵感致谢与许可原文，并统一英文设置描述中的 `thinking framework extraction`。
+
 ## 1.0.3 — 2026-12-09
 
 ### 修复

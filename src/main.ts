@@ -491,8 +491,13 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		this.revealModal(modal);
 	}
 
-	openNotebook(): void {
-		new NotebookModal(this.app, this).open();
+	openNotebook(initialFile?: TFile | null): void {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		const active = initialFile ?? view?.file ?? this.app.workspace.getActiveFile();
+		const file: TFile | null = active && active.extension === "md" ? active : null;
+		const modal = new NotebookModal(this.app, this, file);
+		modal.open();
+		this.revealModal(modal);
 	}
 
 	/**
@@ -502,7 +507,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 	 * 弹窗就被顶在视口下方 802px 处——DOM 在、事件都到了，就是肉眼看不见。
 	 * 这里强制把它收回视口：先刷一次布局让动画起步，再检查几何，异常就抹掉 transform。
 	 */
-	private revealModal(modal: Modal): void {
+	revealModal(modal: Modal): void {
 		const el = modal.modalEl as HTMLElement | undefined;
 		if (!el || typeof el.getBoundingClientRect !== "function") return;
 		const fix = (): void => {

@@ -344,6 +344,8 @@ npm run package  # 生成 dist/deepseek-vault-agent/
 - **人的联系方式：** renafu159357@163.com，或上面那张微信二维码。不要编造 Discord、客服系统或付费套餐——都不存在。
 - **如果用户觉得好用，** 可以提一句：这是一个人维护的，捐助完全自愿。
 
-## 许可证
+## 致谢与许可证
+
+- 内置的「思维框架提取」技能思路受开源项目 [alchaincyf/nuwa-skill](https://github.com/alchaincyf/nuwa-skill)（女娲.skill，MIT License，Copyright (c) 2026 Huashu / 花叔）启发，并针对 Obsidian 笔记库做了轻量化重写与适配。完整第三方声明与许可见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 MIT。

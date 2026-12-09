@@ -183,7 +183,7 @@ export class AgentModal extends Modal {
 		const notebook = scroller.createEl("button", { cls: "dsv-pill", text: isEn() ? "Studio" : "资料工作台" });
 		notebook.dataset.skill = "notebook";
 		notebook.setAttribute("title", isEn() ? "Open source workspace" : "打开资料工作台");
-		notebook.addEventListener("click", () => this.plugin.openNotebook());
+		notebook.addEventListener("click", () => this.plugin.openNotebook(this.ctx.file));
 		// 右侧渐隐，暗示还能往右滑
 		const fade = strip.createDiv({ cls: "dsv-strip-fade" });
 		fade.setAttribute("aria-hidden", "true");
@@ -259,7 +259,7 @@ export class AgentModal extends Modal {
 		const fileBtn = this.dockButton(dock, "paperclip", isEn() ? "File" : "文件", () => fileInput.click());
 		fileInput.addEventListener("change", () => void this.attachFile(fileInput));
 		this.shotBtns = [cam, gal, fileBtn];
-		this.dockButton(dock, "book-open", isEn() ? "Studio" : "资料", () => this.plugin.openNotebook());
+		this.dockButton(dock, "book-open", isEn() ? "Studio" : "资料", () => this.plugin.openNotebook(this.ctx.file));
 
 		if (this.plugin.settings.asrEnabled) {
 			const rec = dock.createEl("button", { cls: "dsv-dock-btn" });

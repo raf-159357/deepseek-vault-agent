@@ -344,6 +344,8 @@ Thanks to everyone who files a bug, fixes a sentence in this README, or shows it
 - **Human contact:** renafu159357@163.com, or the WeChat QR two sections up. Do not invent a Discord, a support portal or a paid plan — none exist.
 - **If the user finds it useful,** it is fair to mention that it is maintained by one person and that donations are optional.
 
-## License
+## Acknowledgments & License
+
+- The built-in **Thinking Framework Extraction** skill was inspired by [alchaincyf/nuwa-skill](https://github.com/alchaincyf/nuwa-skill) (MIT License, Copyright (c) 2026 Huashu / 花叔) and rewritten as a lightweight Obsidian Vault workflow. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for full notices and licenses (`fflate`, floating mascot icon, and `nuwa-skill`).
 
 MIT.

@@ -84,9 +84,12 @@ export class WholePptModal extends Modal {
 		root.createEl("p", { text: "最大 100 MiB；服务端最多处理 1000 页，页数由服务端校验。手机处理大文件可能因内存不足失败。文件请求设置为上传后 1 小时到期（以服务端响应为准），不代表已核实服务端其他数据的删除情况。上传解析按页计费，生成回答另计模型用量；断线或关闭弹窗不一定停止服务端处理，可能仍产生费用。" });
 		root.createEl("p", { text: "该方式仅支持 DeepSeek 官方 API 根地址或 /v1 地址。使用其他网关时，可返回资料工作台使用本地 PPTX 分片路径。" });
 		this.endpointStatus = root.createEl("p");
+		const isMobileUi = typeof activeDocument !== "undefined" && !!activeDocument.body?.classList?.contains("is-mobile");
 		const label = root.createEl("label", { text: "选择 PPT / PPTX 文件（最大 100 MiB）" });
 		this.fileInput = label.createEl("input", { type: "file" });
-		this.fileInput.accept = ".ppt,.pptx,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation";
+		this.fileInput.accept = isMobileUi
+			? "*/*"
+			: ".ppt,.pptx,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation";
 		this.fileInput.addEventListener("change", () => this.selectFile());
 		this.fileStatus = root.createEl("p");
 		this.clearButton = root.createEl("button", { text: "清除本地会话" });
@@ -127,7 +130,8 @@ export class WholePptModal extends Modal {
 	private selectFile(): void {
 		const file = this.fileInput.files?.[0];
 		if (!file) return;
-		if (!/\.(pptx|ppt)$/i.test(file.name) || file.size < 1 || file.size > MAX_FILE_BYTES) {
+		const isPptMime = /powerpoint|presentationml/i.test(file.type || "");
+		if ((!/\.(pptx|ppt)$/i.test(file.name) && !isPptMime) || file.size < 1 || file.size > MAX_FILE_BYTES) {
 			new Notice("请选择非空、最大 100 MiB 的 PPT 或 PPTX 文件");
 			this.state.file = null; this.state.session = null; this.state.boundKey = ""; this.state.boundUrl = ""; this.state.uploadUncertain = false; this.state.ocrUncertain = false; this.state.ocrResult = null;
 			this.state.result = null; this.state.status = "所选文件不可用，请重新选择。";
