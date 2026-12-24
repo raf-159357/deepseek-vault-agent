@@ -2664,10 +2664,14 @@
    照片透明度/雾化、实时外观抽屉、顶部分段栏、SAG2 三指标浮层与 1.0.6 原版大肥鱼悬浮球
    ============================================================================ */
 
-/* 大肥鱼悬浮球严格延续 1.0.6 的 48px + object-fit: contain 动效与层级，仅补齐独立合成层隔离 */
+/* 大肥鱼悬浮球严格延续 1.0.6 的 48px + object-fit: contain 动效，使用 CSS 变量默认落位 + 49 层级（高于正文工具栏、低于弹窗 50） */
 .dsv-fab {
-	z-index: 40;
-	isolation: isolate;
+	position: fixed;
+	top: auto;
+	left: auto;
+	right: var(--dsv-fab-right, 16px);
+	bottom: var(--dsv-fab-bottom, 112px);
+	z-index: 49;
 }
 
 /* —— 双端统一弹窗壳体 + 5 套克制光学主题色板（浅色 / 深色） —— */
@@ -2840,9 +2844,12 @@
 	--dsv-ac-line: rgba(166, 146, 255, 0.40);
 }
 
-/* 隐藏 Obsidian 原生右上角裸 ×，统一由安全区头部「收起 ✕」/ 下滑 / 底部关闭承接 */
-.dsv-sheet-modal .modal-close-button {
-	display: none;
+/* 隐藏 Obsidian 原生右上角裸 ×，统一由安全区头部「收起 ✕」/ 下滑 / 底部关闭承接（加高优先级兼容 iOS 26 移动端） */
+.dsv-sheet-modal .modal-close-button,
+.modal-container .dsv-sheet-modal .modal-close-button,
+.is-mobile .dsv-sheet-modal .modal-close-button,
+.is-phone .dsv-sheet-modal .modal-close-button {
+	display: none !important;
 }
 
 .dsv-sheet-modal .modal-content {

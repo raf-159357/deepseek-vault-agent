@@ -41,6 +41,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 	private fabRing: SVGCircleElement | null = null;
 	private fabDragging = false;
 	private sag2InitTimer: number | null = null;
+	private fabCheckTimers: number[] = [];
 	/** 还在跑的后台任务数（PPT 解析、Studio 长任务等） */
 	private jobCount = 0;
 	private statsTimer: number | null = null;
@@ -219,6 +220,11 @@ export default class DeepSeekVoicePlugin extends Plugin {
 
 		this.app.workspace.onLayoutReady(() => {
 			this.syncFab();
+			// iOS WKWebView 冷启动后视口尺寸与根容器可能晚于 onLayoutReady 稳定，补做两次轻量巡检
+			if (Platform.isMobile) {
+				this.fabCheckTimers.push(window.setTimeout(() => this.ensureFabVisible(), 500));
+				this.fabCheckTimers.push(window.setTimeout(() => this.ensureFabVisible(), 1600));
+			}
 			if (this.settings.sag2Enabled) {
 				// 延迟 600ms 启动全库索引，避免移动端冷启动抢占主线程阻塞悬浮球与首屏交互
 				this.sag2InitTimer = window.setTimeout(() => {
@@ -283,6 +289,8 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			window.clearTimeout(this.sag2InitTimer);
 			this.sag2InitTimer = null;
 		}
+		for (const tid of this.fabCheckTimers) window.clearTimeout(tid);
+		this.fabCheckTimers = [];
 		this.sag2?.dispose();
 		this.jobs?.dispose();
 		void this.persistSession();
@@ -328,6 +336,18 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		return { right: r, bottom: b, healed: r !== right || b !== bottom };
 	}
 
+	/** 同时通过 CSS 自定义属性与 setCssStyles 写入悬浮球位置，兼容全版本 Obsidian 桌面与 iOS/Android */
+	private applyFabPos(el: HTMLElement, right: number, bottom: number): void {
+		const r = `${Math.round(right)}px`;
+		const b = `${Math.round(bottom)}px`;
+		el.setCssProps({ "--dsv-fab-right": r, "--dsv-fab-bottom": b });
+		if (typeof (el as unknown as { setCssStyles?: (s: Partial<CSSStyleDeclaration>) => void }).setCssStyles === "function") {
+			el.setCssStyles({ right: r, bottom: b });
+		} else {
+			el.setCssProps({ right: r, bottom: b });
+		}
+	}
+
 	/** 视图切换、窗口缩放、从设置页返回笔记或回到前台时自检：确保悬浮球仍在 DOM 中且坐标安全可见 */
 	ensureFabVisible(): void {
 		const shouldShow = Platform.isMobile && this.settings.floatingButton;
@@ -348,26 +368,24 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			this.settings.fabBottom = pos.bottom;
 			void this.saveSettings();
 		}
-		this.fabEl.setCssProps({
-			right: `${pos.right}px`,
-			bottom: `${pos.bottom}px`,
-		});
+		this.applyFabPos(this.fabEl, pos.right, pos.bottom);
 	}
 
-	/** 手动把悬浮球重置回右下角安全舒适区（供设置页按钮调用） */
-	resetFabPosition(): void {
+	/** 手动把悬浮球重置回右下角安全舒适区（供设置页按钮调用，并返回当前状态便于真机核验） */
+	resetFabPosition(): string {
+		this.settings.floatingButton = true;
+		const bounds = this.computeFabBounds();
 		const pos = this.clampFabCoords(16, 112, false);
 		this.settings.fabRight = pos.right;
 		this.settings.fabBottom = pos.bottom;
 		void this.saveSettings();
-		if (this.fabEl && this.fabEl.isConnected !== false) {
-			this.fabEl.setCssProps({
-				right: `${pos.right}px`,
-				bottom: `${pos.bottom}px`,
-			});
-		} else {
-			this.syncFab();
-		}
+		this.fabEl?.remove();
+		this.fabEl = null;
+		this.fabRing = null;
+		this.syncFab();
+		const mountedEl = this.fabEl as HTMLElement | null;
+		const mounted = !!(mountedEl && mountedEl.isConnected !== false);
+		return `right=${pos.right}px, bottom=${pos.bottom}px, 视口=${bounds.vw}×${bounds.vh}, 移动模式=${Platform.isMobile ? "是" : "否"}, 已挂载=${mounted ? "是" : "否"}`;
 	}
 
 	/**
@@ -411,10 +429,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		icon.height = 48;
 		icon.alt = "";
 		icon.src = FAB_ICON;
-		el.setCssProps({
-			right: `${initial.right}px`,
-			bottom: `${initial.bottom}px`,
-		});
+		this.applyFabPos(el, initial.right, initial.bottom);
 
 		// 后台任务的环形进度：贴着圆钮边缘，不点开弹窗也能看到跑到哪了
 		const RING_R = 24;
@@ -467,7 +482,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			const goingLeft = nextR > this.settings.fabRight;
 			el.toggleClass("is-left", goingLeft);
 			el.addClass("is-walking");
-			el.setCssProps({ right: `${Math.round(nextR)}px`, bottom: `${Math.round(nextB)}px` });
+			this.applyFabPos(el, nextR, nextB);
 			window.setTimeout(() => el.removeClass("is-walking"), 900);
 		}, 9000);
 		this.registerInterval(wanderTimer);
@@ -512,7 +527,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			const { minR, maxR, minB, maxB } = this.computeFabBounds(el.offsetWidth || 52, el.offsetHeight || 52);
 			const right = Math.max(minR, Math.min(startRight + dx, maxR));
 			const bottom = Math.max(minB, Math.min(startBottom + dy, maxB));
-			el.setCssProps({ right: `${Math.round(right)}px`, bottom: `${Math.round(bottom)}px` });
+			this.applyFabPos(el, right, bottom);
 		});
 
 		/** 结束一次触摸：只要没有真正拖动（位移 < 24px），一律立刻打开新版 AI 指令 */
@@ -535,19 +550,13 @@ export default class DeepSeekVoicePlugin extends Plugin {
 					const clamped = this.clampFabCoords(rawR, rawB, false);
 					this.settings.fabRight = clamped.right;
 					this.settings.fabBottom = clamped.bottom;
-					el.setCssProps({
-						right: `${clamped.right}px`,
-						bottom: `${clamped.bottom}px`,
-					});
+					this.applyFabPos(el, clamped.right, clamped.bottom);
 					el.addClass("is-landing");
 					window.setTimeout(() => el.removeClass("is-landing"), 360);
 					void this.saveSettings();
 					return;
 				}
-				el.setCssProps({
-					right: `${this.settings.fabRight}px`,
-					bottom: `${this.settings.fabBottom}px`,
-				});
+				this.applyFabPos(el, this.settings.fabRight, this.settings.fabBottom);
 			}
 			if (!moved) openAgentOnce();
 		};

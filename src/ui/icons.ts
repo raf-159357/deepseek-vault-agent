@@ -211,6 +211,18 @@ const PHOSPHOR_ICONS: Partial<Record<PluginIconKey, SvgNodeDef[]>> = {
 	],
 };
 
+/** 逐个添加单 token 类名：规避真实 Obsidian iOS WebKit 中 createSvg({ cls: "a b" }) 直接调 classList.add 含空格抛出 InvalidCharacterError */
+function addSvgClasses(svg: SVGElement, raw: string): void {
+	const tokens = raw.trim().split(/\s+/).filter(Boolean);
+	for (const tok of tokens) {
+		if (svg.classList && typeof svg.classList.add === "function") {
+			svg.classList.add(tok);
+		} else if (typeof (svg as unknown as { addClass?: (c: string) => void }).addClass === "function") {
+			(svg as unknown as { addClass: (c: string) => void }).addClass(tok);
+		}
+	}
+}
+
 /**
  * 在指定容器内渲染开源矢量图标（支持 Lucide / Phosphor Duotone）。
  * 在 Node 测试桩下若没有 createSvg 会静默跳过，绝不抛错。
@@ -223,53 +235,57 @@ export function appendPluginIcon(
 	size = 20
 ): void {
 	if (typeof (parent as unknown as { createSvg?: unknown }).createSvg !== "function") return;
-	const phNodes = pack === "phosphor" ? PHOSPHOR_ICONS[key] : undefined;
-	if (phNodes) {
+	try {
+		const phNodes = pack === "phosphor" ? PHOSPHOR_ICONS[key] : undefined;
+		if (phNodes) {
+			const svg = parent.createSvg("svg", {
+				attr: {
+					width: String(size),
+					height: String(size),
+					viewBox: "0 0 256 256",
+					fill: "currentColor",
+					"aria-hidden": "true",
+				},
+			});
+			addSvgClasses(svg, `${cls} is-phosphor`);
+			for (const node of phNodes) {
+				if (node.tag === "path") {
+					const attr: Record<string, string> = { d: node.d };
+					if (node.opacity) attr.opacity = node.opacity;
+					svg.createSvg("path", { attr });
+				}
+			}
+			return;
+		}
+
+		const nodes = LUCIDE_ICONS[key] ?? LUCIDE_ICONS.note;
 		const svg = parent.createSvg("svg", {
-			cls: `${cls} is-phosphor`,
 			attr: {
 				width: String(size),
 				height: String(size),
-				viewBox: "0 0 256 256",
-				fill: "currentColor",
+				viewBox: "0 0 24 24",
+				fill: "none",
+				stroke: "currentColor",
+				"stroke-width": "1.8",
+				"stroke-linecap": "round",
+				"stroke-linejoin": "round",
 				"aria-hidden": "true",
 			},
 		});
-		for (const node of phNodes) {
+		addSvgClasses(svg, `${cls} is-lucide`);
+		for (const node of nodes) {
 			if (node.tag === "path") {
-				const attr: Record<string, string> = { d: node.d };
-				if (node.opacity) attr.opacity = node.opacity;
-				svg.createSvg("path", { attr });
+				svg.createSvg("path", { attr: { d: node.d } });
+			} else if (node.tag === "circle") {
+				svg.createSvg("circle", { attr: { cx: node.cx, cy: node.cy, r: node.r } });
+			} else if (node.tag === "rect") {
+				const attr: Record<string, string> = { x: node.x, y: node.y, width: node.width, height: node.height };
+				if (node.rx) attr.rx = node.rx;
+				if (node.ry) attr.ry = node.ry;
+				svg.createSvg("rect", { attr });
 			}
 		}
-		return;
-	}
-
-	const nodes = LUCIDE_ICONS[key] ?? LUCIDE_ICONS.note;
-	const svg = parent.createSvg("svg", {
-		cls: `${cls} is-lucide`,
-		attr: {
-			width: String(size),
-			height: String(size),
-			viewBox: "0 0 24 24",
-			fill: "none",
-			stroke: "currentColor",
-			"stroke-width": "1.8",
-			"stroke-linecap": "round",
-			"stroke-linejoin": "round",
-			"aria-hidden": "true",
-		},
-	});
-	for (const node of nodes) {
-		if (node.tag === "path") {
-			svg.createSvg("path", { attr: { d: node.d } });
-		} else if (node.tag === "circle") {
-			svg.createSvg("circle", { attr: { cx: node.cx, cy: node.cy, r: node.r } });
-		} else if (node.tag === "rect") {
-			const attr: Record<string, string> = { x: node.x, y: node.y, width: node.width, height: node.height };
-			if (node.rx) attr.rx = node.rx;
-			if (node.ry) attr.ry = node.ry;
-			svg.createSvg("rect", { attr });
-		}
+	} catch {
+		/* 单枚图标构建失败绝不中断弹窗渲染 */
 	}
 }

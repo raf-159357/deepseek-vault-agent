@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.3 — 2026-12-24
+
+### 关键真机崩溃修复（iPhone Safari / WebKit 弹窗空白根治）
+
+- **彻底根治 iOS 弹窗只显示空白壳体的崩溃**：
+  - 定位并修复 `src/ui/icons.ts` 中 `createSvg("svg", { cls: "dsv-ico-svg is-lucide" })` 在真实 Obsidian iOS WebKit 下将含空格类名直接传给 `SVGElement.classList.add()` 抛出 `InvalidCharacterError`，导致 `AI 指令`、`学习资料 AI 分析` 与 `外观抽屉` 在渲染第一枚图标时整段中断变空白的严重问题。
+  - 改为无 `cls` 构建 `<svg>` 后逐个单 token 添加类名，并对整个图标渲染加 `try/catch` 兜底；自动化测试桩同步改为严格模拟真实 Obsidian `createSvg` 抛错行为，杜绝复发。
+- **iOS 悬浮球可见性与兼容再加固**：
+  - 为 `.dsv-fab` 补充 CSS 变量默认落位（`right: var(--dsv-fab-right, 16px); bottom: var(--dsv-fab-bottom, 112px)`）并同时通过 `setCssProps` 与 `setCssStyles` 双写坐标、层级提升至 `z-index: 49`（高于所有正文/液态玻璃栏、低于 `--layer-modal: 50`），冷启动 `500ms / 1600ms` 自动二次巡检；设置页「重置回右下角」按钮同步输出当前坐标与视口诊断信息。
+- **消除移动端顶栏原生 `✕` 与文字重叠**：
+  - 提升 `.modal-close-button` 隐藏优先级并移除顶部抓手右侧易撞车的提示文字，顶部视觉更干净。
+
 ## 1.1.2 — 2026-12-24
 
 ### 紧急修复（iPhone / Android 悬浮球延续 1.0.6 + 移动端兼容与稳定性全面加固）

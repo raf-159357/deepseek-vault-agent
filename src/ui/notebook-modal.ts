@@ -222,7 +222,7 @@ export class NotebookModal extends Modal {
 		root.addClass("dsv-st-root");
 
 		// 0. 顶部安全区下拉手柄
-		mountSheetGrabber(root, this.modalEl, () => this.close(), { hintText: "下滑关闭" });
+		mountSheetGrabber(root, this.modalEl, () => this.close());
 
 		// 1. 极简单行导航头（对齐 AI 指令抽屉：标题 + 整套 PPT + 外观抽屉 + 安全区收起）
 		const head = root.createDiv({ cls: "dsv-sheet-head dsv-st-sheet-head" });

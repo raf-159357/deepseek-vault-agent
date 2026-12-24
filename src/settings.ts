@@ -532,8 +532,9 @@ export class VoiceNotesSettingTab extends PluginSettingTab {
 			)
 			.addButton((btn) =>
 				btn.setButtonText(isEn() ? "Reset position" : "重置回右下角").onClick(() => {
-					this.plugin.resetFabPosition();
-					new Notice(isEn() ? "Floating button reset to bottom-right." : "大肥鱼悬浮球已重置到右下角安全区。");
+					const info = this.plugin.resetFabPosition();
+					new Notice(isEn() ? `Floating button reset (${info})` : `大肥鱼已重置回右下角（${info}）`, 6000);
+					this.display();
 				})
 			);
 

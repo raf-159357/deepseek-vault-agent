@@ -129,10 +129,8 @@ export class AgentModal extends Modal {
 		contentEl.empty();
 		contentEl.addClass("dsv-content");
 
-		// —— 0. 安全区顶部下拉手柄（避开手机右上角系统下滑区） ——
-		mountSheetGrabber(contentEl, this.modalEl, () => this.close(), {
-			hintText: isEn() ? "Swipe down" : "下滑关闭",
-		});
+		// —— 0. 安全区顶部下拉手柄（避开手机右上角系统下滑区，无右侧文字避免碰撞） ——
+		mountSheetGrabber(contentEl, this.modalEl, () => this.close());
 
 		// —— 1. 极简单行导航头：左=水滴技能收纳胶囊，右=SAG2胶囊 + 外观抽屉按钮 + 安全区收起 ——
 		const head = contentEl.createDiv({ cls: "dsv-sheet-head" });

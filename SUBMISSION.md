@@ -1,6 +1,15 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **1.1.2**
+Everything needed to submit version **1.1.3**
+
+- **Critical iPhone WebKit Hotfix**:
+  - Fixes a real-device iOS Safari/WebKit `InvalidCharacterError` where passing space-separated class strings to `createSvg()` aborted `AgentModal`, `NotebookModal`, and `AppearanceDrawer` rendering mid-open (leaving an empty modal shell). SVG classes are now applied token-by-token via `classList.add()` with error boundaries.
+  - Hardens the v1.0.6-style Big Fat Fish FAB with CSS variable defaults (`right: var(--dsv-fab-right, 16px); bottom: var(--dsv-fab-bottom, 112px)`), dual `setCssProps` + `setCssStyles` positioning, `z-index: 49` (above mobile toolbars, strictly below `--layer-modal: 50`), delayed mobile layout checks, and diagnostic feedback on the Settings **Reset position** button.
+  - Hides Obsidian's native mobile `.modal-close-button` cleanly with higher specificity and removes colliding grabber corner hint text.
+- **Includes all 1.1.0–1.1.2 features**: SAG2 local vault pre-indexing & 0-token multi-hop DPP retrieval, DeepSeek web-research custom skill builder, NotebookLM grounded Q&A with `[1][2]` drawers, live in-modal ⚙️ appearance drawer, and on-demand WebGL.
+- Passes `eslint-plugin-obsidianmd` (0 errors), all 18 test suites, and strict Obsidian `createSvg` E2E verification.
+
+**1.1.2**
 
 - **Mobile Compatibility & v1.0.6 FAB Restoration Hotfix**:
   - Restores exact v1.0.6 Big Fat Fish FAB sizing (`48×48`, `object-fit: contain`) and classic animations while adding mobile safe-area bounds clamping & automatic recovery (prevents the FAB from getting trapped near the top status bar / Dynamic Island or disappearing after switching from Settings back to normal notes), inserts the FAB cleanly behind open modals, and adds a **Reset position** button plus **Gentle walk** toggle in Settings.
