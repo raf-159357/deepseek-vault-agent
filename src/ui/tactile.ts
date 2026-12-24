@@ -1,6 +1,12 @@
 import { App, TFile, normalizePath } from "obsidian";
 import type { DeepSeekVoiceSettings, UiSpringFeel } from "../settings";
-import { appendPluginIcon } from "./icons";
+import { OpticalWebGLEngine } from "./optical-engine";
+
+export interface ModalAtmosphereHandle {
+	refresh: (settings: DeepSeekVoiceSettings) => void;
+	setPaused: (paused: boolean) => void;
+	destroy: () => void;
+}
 
 /** 解析用户自定义背景照片的可用 URL（同时支持库内路径与插件目录路径，不依赖 SettingTab 运行时） */
 function resolveBackgroundUrl(app: App, rawPath: string): string | null {
@@ -19,29 +25,53 @@ function resolveBackgroundUrl(app: App, rawPath: string): string | null {
 }
 
 /**
- * 为弹窗挂载 1.1 视觉氛围层（纯代码光学背景 / 用户自定义透明照片 + 轻柔雾化 / Linear 或 Apple 灯光）
- * 以及移动端安全区抽屉类名、按压触感（不含弹跳落地）。
- * 所有浏览器 API 均有安全守卫，Node 测试桩环境下零报错。
+ * 为弹窗挂载 v1.1.1 完整视觉氛围层：
+ * 1) 轻量化 30fps / 0.5x WebGL 纯代码光学背景（静谧纸墨 / 窗边树影 / 窗前微雨 / 晴光水影 / 丝绸流光），不支持时自动退化为纯 CSS
+ * 2) 用户自由上传透明背景照片 + 轻柔雾化纱 + 视差微跟随
+ * 3) Linear 天窗柔光 / Apple 边缘呼吸灯光
+ * 4) 按压触感（不含弹跳落地）与点击涟漪环
+ * 支持通过返回的 handle.refresh(settings) 在不关闭弹窗的前提下实时刷新全部外观。
  */
 export function applyModalAtmosphere(
 	modalEl: HTMLElement,
 	app: App,
 	settings: DeepSeekVoiceSettings
-): () => void {
+): ModalAtmosphereHandle {
 	modalEl.addClass("dsv-sheet-modal");
-	if (modalEl.dataset) {
-		modalEl.dataset.dsvTheme = settings.uiVibeTheme;
-		modalEl.dataset.dsvLighting = settings.uiLighting;
-		modalEl.dataset.dsvFeel = settings.uiSpringFeel;
-		modalEl.dataset.dsvClose = settings.uiClosePlacement;
-	}
 
 	const cleanups: Array<() => void> = [];
+	let tactileCleanup: (() => void) | null = null;
+	let currentFeel: UiSpringFeel | null = null;
+	let engine: OpticalWebGLEngine | null = null;
+	let stageEl: HTMLElement | null = null;
+	let opticalEl: HTMLElement | null = null;
+	let photoEl: HTMLImageElement | null = null;
+	let veilEl: HTMLElement | null = null;
+	let lightingEl: HTMLElement | null = null;
+	let fxCanvas: HTMLCanvasElement | null = null;
 
-	// 仅在真实 DOM 环境下挂载背景与灯光层
+	const syncDatasets = (cfg: DeepSeekVoiceSettings): void => {
+		if (!modalEl.dataset) return;
+		modalEl.dataset.dsvTheme = cfg.uiVibeTheme;
+		modalEl.dataset.dsvLighting = cfg.uiLighting;
+		modalEl.dataset.dsvFeel = cfg.uiSpringFeel;
+		modalEl.dataset.dsvClose = cfg.uiClosePlacement;
+		modalEl.dataset.dsvIcons = cfg.uiIconPack;
+	};
+
+	const bindTactile = (feel: UiSpringFeel): void => {
+		if (currentFeel === feel) return;
+		tactileCleanup?.();
+		tactileCleanup = attachTactilePress(modalEl, feel);
+		currentFeel = feel;
+	};
+
+	// 仅在真实 DOM 环境下挂载背景、WebGL 与灯光层
 	if (typeof modalEl.insertBefore === "function" && typeof modalEl.createDiv === "function") {
 		for (const child of Array.from(modalEl.children ?? [])) {
-			if (child.classList?.contains("dsv-bg-stage")) child.remove();
+			if (child.classList?.contains("dsv-bg-stage") || child.classList?.contains("dsv-fx-canvas")) {
+				child.remove();
+			}
 		}
 
 		const stage = modalEl.createDiv({ cls: "dsv-bg-stage" });
@@ -49,46 +79,122 @@ export function applyModalAtmosphere(
 		if (modalEl.firstChild && modalEl.firstChild !== stage) {
 			modalEl.insertBefore(stage, modalEl.firstChild);
 		}
+		stageEl = stage;
 
-		const photoUrl = settings.uiBgImagePath ? resolveBackgroundUrl(app, settings.uiBgImagePath) : null;
-		if (photoUrl) {
-			modalEl.addClass("has-custom-bg");
-			const photo = stage.createEl("img", { cls: "dsv-bg-photo" });
-			photo.src = photoUrl;
-			photo.alt = "";
-			photo.setCssProps({
-				opacity: String(settings.uiBgOpacity),
-				filter: settings.uiBgBlur > 0 ? `blur(${settings.uiBgBlur}px)` : "none",
-			});
-			// 轻柔雾面层，保证深浅主题下正文绝对清晰可读
-			stage.createDiv({ cls: "dsv-bg-veil" });
-		} else {
-			modalEl.removeClass("has-custom-bg");
-			const optical = stage.createDiv({ cls: `dsv-optical is-${settings.uiVibeTheme}` });
-			optical.createDiv({ cls: "dsv-optical-a" });
-			optical.createDiv({ cls: "dsv-optical-b" });
+		const glCanvas = stage.createEl("canvas", { cls: "dsv-bg-gl" });
+		opticalEl = stage.createDiv({ cls: `dsv-optical is-${settings.uiVibeTheme}` });
+		opticalEl.createDiv({ cls: "dsv-optical-a" });
+		opticalEl.createDiv({ cls: "dsv-optical-b" });
+
+		photoEl = stage.createEl("img", { cls: "dsv-bg-photo" });
+		photoEl.alt = "";
+		veilEl = stage.createDiv({ cls: "dsv-bg-veil" });
+
+		stage.createDiv({ cls: "dsv-ambient-arc" });
+		lightingEl = stage.createDiv({ cls: `dsv-lighting is-${settings.uiLighting}` });
+
+		fxCanvas = modalEl.createEl("canvas", { cls: "dsv-fx-canvas" });
+		fxCanvas.setAttribute("aria-hidden", "true");
+
+		engine = new OpticalWebGLEngine(modalEl, glCanvas, fxCanvas, photoEl);
+		if (engine.isWebGLActive()) {
+			stage.addClass("has-webgl");
 		}
 
-		if (settings.uiLighting !== "none") {
-			stage.createDiv({ cls: `dsv-lighting is-${settings.uiLighting}` });
+		// 将指针移动与点击轻量转发给光学引擎（视差 + 点击涟漪），绝不阻塞点击
+		if (typeof modalEl.addEventListener === "function") {
+			let lastX = 0;
+			let lastY = 0;
+			const onPointerMove = (evt: Event): void => {
+				const pe = evt as PointerEvent;
+				if (typeof modalEl.getBoundingClientRect !== "function") return;
+				const rect = modalEl.getBoundingClientRect();
+				const lx = (pe.clientX ?? 0) - rect.left;
+				const ly = (pe.clientY ?? 0) - rect.top;
+				engine?.onPointerMove(lx, ly, lx - lastX, ly - lastY);
+				lastX = lx;
+				lastY = ly;
+			};
+			const onPointerDown = (evt: Event): void => {
+				const pe = evt as PointerEvent;
+				if (typeof modalEl.getBoundingClientRect !== "function") return;
+				const rect = modalEl.getBoundingClientRect();
+				engine?.onClick((pe.clientX ?? 0) - rect.left, (pe.clientY ?? 0) - rect.top);
+			};
+			modalEl.addEventListener("pointermove", onPointerMove, { passive: true });
+			modalEl.addEventListener("pointerdown", onPointerDown, { passive: true });
+			cleanups.push(() => {
+				if (typeof modalEl.removeEventListener === "function") {
+					modalEl.removeEventListener("pointermove", onPointerMove);
+					modalEl.removeEventListener("pointerdown", onPointerDown);
+				}
+			});
 		}
 
 		cleanups.push(() => {
-			stage.remove();
+			engine?.destroy();
+			engine = null;
+			stageEl?.remove();
+			stageEl = null;
+			fxCanvas?.remove();
+			fxCanvas = null;
 			modalEl.removeClass("has-custom-bg");
 		});
 	}
 
-	cleanups.push(attachTactilePress(modalEl, settings.uiSpringFeel));
+	const refresh = (cfg: DeepSeekVoiceSettings): void => {
+		syncDatasets(cfg);
+		bindTactile(cfg.uiSpringFeel);
+		engine?.setTheme(cfg.uiVibeTheme);
 
-	return () => {
-		for (const fn of cleanups) {
-			try {
-				fn();
-			} catch {
-				/* 清理时忽略 */
+		if (opticalEl) {
+			opticalEl.className = `dsv-optical is-${cfg.uiVibeTheme}`;
+		}
+		if (lightingEl) {
+			lightingEl.className = `dsv-lighting is-${cfg.uiLighting}`;
+		}
+
+		if (photoEl && veilEl) {
+			const photoUrl = cfg.uiBgImagePath ? resolveBackgroundUrl(app, cfg.uiBgImagePath) : null;
+			if (photoUrl) {
+				modalEl.addClass("has-custom-bg");
+				if (photoEl.src !== photoUrl) photoEl.src = photoUrl;
+				photoEl.addClass("is-active");
+				photoEl.setCssProps({
+					opacity: String(cfg.uiBgOpacity),
+					filter: cfg.uiBgBlur > 0 ? `blur(${cfg.uiBgBlur}px)` : "none",
+				});
+				veilEl.addClass("is-active");
+				engine?.setHasPhoto(true);
+			} else {
+				modalEl.removeClass("has-custom-bg");
+				photoEl.removeClass("is-active");
+				if (typeof photoEl.removeAttribute === "function") photoEl.removeAttribute("src");
+				veilEl.removeClass("is-active");
+				engine?.setHasPhoto(false);
 			}
 		}
+	};
+
+	refresh(settings);
+
+	return {
+		refresh,
+		setPaused: (paused: boolean) => {
+			modalEl.toggleClass("has-popover", paused);
+			engine?.setPaused(paused);
+		},
+		destroy: () => {
+			tactileCleanup?.();
+			tactileCleanup = null;
+			for (const fn of cleanups) {
+				try {
+					fn();
+				} catch {
+					/* 清理时忽略 */
+				}
+			}
+		},
 	};
 }
 
@@ -99,7 +205,7 @@ export function applyModalAtmosphere(
 export function attachTactilePress(root: HTMLElement, feel: UiSpringFeel): () => void {
 	if (feel === "off" || typeof root.addEventListener !== "function") return () => {};
 	const SELECTOR =
-		".dsv-tactile, .dsv-st-card, .dsv-tile, .dsv-droplet-btn, .dsv-dock-btn, .dsv-st-tab, .dsv-sag-pill, .dsv-hero-card";
+		".dsv-tactile, .dsv-st-card, .dsv-tile, .dsv-droplet-btn, .dsv-dock-btn, .dsv-st-tab, .dsv-sag-pill, .dsv-smart-mini, .dsv-top-seg-btn, .dsv-lq-icon-btn, .dsv-close-pill";
 
 	let activeEl: HTMLElement | null = null;
 
@@ -149,31 +255,22 @@ export function attachTactilePress(root: HTMLElement, feel: UiSpringFeel): () =>
 }
 
 /**
- * 顶部安全区下拉手柄 + 防误触关闭键：
- * 1) 顶部下拉条避开 iOS/Android 右上角控制中心下滑热区，往下拖超过 92px 即可关闭抽屉
- * 2) 右侧安全关闭键放在安全区下方，单手易点且不会误触系统下滑
+ * 顶部安全区下拉手柄：
+ * 避开 iOS/Android 右上角控制中心下滑热区，往下拖超过 92px（或快速轻甩）即可关闭抽屉。
  */
 export function mountSheetGrabber(
 	contentEl: HTMLElement,
 	modalEl: HTMLElement,
 	onClose: () => void,
-	options: { showSafeClose: boolean; closeTitle?: string }
+	options: { hintText?: string } = {}
 ): HTMLElement {
 	const bar = contentEl.createDiv({ cls: "dsv-grabber-bar" });
 	const handle = bar.createDiv({ cls: "dsv-grabber-zone" });
 	handle.setAttribute("title", "向下拖动关闭");
 	handle.createDiv({ cls: "dsv-grabber-pill" });
 
-	if (options.showSafeClose) {
-		const closeBtn = bar.createEl("button", { cls: "dsv-safe-close dsv-tactile" });
-		closeBtn.setAttribute("aria-label", options.closeTitle ?? "关闭");
-		closeBtn.setAttribute("title", options.closeTitle ?? "关闭");
-		appendPluginIcon(closeBtn, "close", "lucide", "dsv-ico-svg", 16);
-		if (!closeBtn.children.length) closeBtn.setText("×");
-		closeBtn.addEventListener("click", (evt) => {
-			evt.stopPropagation();
-			onClose();
-		});
+	if (options.hintText) {
+		bar.createSpan({ cls: "dsv-grabber-hint", text: options.hintText });
 	}
 
 	if (typeof handle.addEventListener === "function") {

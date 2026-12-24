@@ -1,6 +1,12 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **1.1.0**
+Everything needed to submit version **1.1.1**
+
+- **Full Desktop & Mobile Visual UI Overhaul + Live In-Modal Appearance Drawer**: Brings the complete visual & ergonomics polish into both Desktop and Mobile modals — unified rounded glass sheet framing (hiding Obsidian's redundant top-right close button), single-row header with circular-badge droplet skill switcher, `SAG2 · N` emerald status pill, ⚙️ **Live Appearance Drawer** (instant Lucide / Phosphor Duotone icon pack switch, local custom photo upload with live 10%–88% opacity & 0–12px blur sliders, 5 lightweight 30fps/0.5x WebGL optical shaders with CSS fallback, Linear skylight / Apple breathing composer glow, tactile press feels without bounce-drop, and safe-area close placement), unified top `AI Command | Study Material AI Analysis` segmented switcher, floating 3-metric SAG2 pre-search drawer with quick abbreviation samples, enriched Studio 2×3 cards with descriptions & semantic icon badges, and Big Fat Fish primary CTA button.
+- **Includes all 1.1.0 SAG2 & Custom Skill upgrades**: Zero-dependency local vault pre-indexing (`sag2-index.json`), 0-Token abbreviation expansion + BM25 + 2-hop + DPP deduplication, deterministic vault map prefix for higher DeepSeek Prompt Cache hit rates, DeepSeek web-research custom skill builder, and NotebookLM-style grounded Q&A with clickable `[1][2]` source excerpt drawers.
+- Passes `eslint-plugin-obsidianmd` with 0 errors and all 18 test suites.
+
+**1.1.0**
 
 - **SAG2 Zero-Dependency Local Vault Pre-Indexing & Cache Optimization**: Automatically scans and incrementally indexes vault Markdown notes (`sag2-index.json`, live create/modify/rename/delete watchers) on iPhone, Android, and desktop with zero external API cost. Adds `rag_search_vault` and upgrades `search_notes` with abbreviation/synonym expansion (built-in + custom rules), BM25 + 2-hop expansion + greedy DPP deduplication under a sentence-safe character budget, plus a deterministic lexicographical vault map prefix to boost DeepSeek Prompt Cache hit rates and sharply reduce token consumption.
 - **Custom Learning Skills + DeepSeek Web-Research Skill Builder**: Keeps all six built-in skills (`Study`, `Exam Review`, `Paper`, `Journal`, `Thinking Framework`, `Free`) and lets users create, edit, and delete custom skills — or describe a study goal and let DeepSeek search the web to auto-generate a structured skill template.

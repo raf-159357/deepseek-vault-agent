@@ -1,6 +1,6 @@
 {
 	"name": "deepseek-vault-agent",
-	"version": "1.1.0",
+	"version": "1.1.1",
 	"description": "Obsidian plugin: voice-first note editing with DeepSeek",
 	"main": "main.js",
 	"private": true,

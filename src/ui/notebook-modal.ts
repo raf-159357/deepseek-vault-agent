@@ -1,5 +1,6 @@
 import { App, Component, MarkdownRenderer, Modal, Notice, TFile } from "obsidian";
 import type DeepSeekVoicePlugin from "../main";
+import { FAB_ICON } from "./fab-icon";
 import { runNotebook, NOTEBOOK_LARGE_TEXT_THRESHOLD, type NotebookSource, type StudioAction } from "../notebook/engine";
 import { runNotebookRetrieval } from "../notebook/tool-retrieval";
 import { chunkPptxSlides, parsePptx, type PptxSlide } from "../parsers/pptx-parser";
@@ -12,7 +13,8 @@ import { readUrl } from "../web";
 import type { BackgroundJob } from "../jobs/job-manager";
 import { WholePptModal } from "./whole-ppt-modal";
 import { appendPluginIcon, type PluginIconKey } from "./icons";
-import { applyModalAtmosphere, mountSheetGrabber } from "./tactile";
+import { applyModalAtmosphere, mountSheetGrabber, type ModalAtmosphereHandle } from "./tactile";
+import { createAppearanceDrawer, type AppearanceDrawerController } from "./appearance-drawer";
 
 type NotebookResult = Awaited<ReturnType<typeof runNotebook>> | Awaited<ReturnType<typeof runNotebookRetrieval>>;
 type StudioTab = "deck" | "qa" | "studio";
@@ -124,13 +126,13 @@ function detectFileKind(name: string, mime: string, bytes: Uint8Array): "pptx" |
 	return null;
 }
 
-const STUDIO_CARDS: { action: Exclude<StudioAction, "chat">; label: string; icon: PluginIconKey }[] = [
-	{ action: "study-guide", label: "学习指南", icon: "study-guide" },
-	{ action: "briefing", label: "简报文档", icon: "briefing" },
-	{ action: "faq", label: "常见问题", icon: "faq" },
-	{ action: "timeline", label: "时间线", icon: "timeline" },
-	{ action: "mind-map", label: "思维导图", icon: "mind-map" },
-	{ action: "quiz-cards", label: "资料出题", icon: "quiz-cards" },
+const STUDIO_CARDS: { action: Exclude<StudioAction, "chat">; label: string; desc: string; icon: PluginIconKey; tone: string }[] = [
+	{ action: "study-guide", label: "学习指南", desc: "术语表 + 核心梳理 + 自测", icon: "study-guide", tone: "is-accent" },
+	{ action: "briefing", label: "简报文档", desc: "执行摘要 + 跨来源对比", icon: "briefing", tone: "tone-teal" },
+	{ action: "faq", label: "常见问题", desc: "8–12 个高频易混解答", icon: "faq", tone: "tone-blue" },
+	{ action: "timeline", label: "时间线", desc: "病理演变 / 因果阶段轴", icon: "timeline", tone: "tone-amber" },
+	{ action: "mind-map", label: "思维导图", desc: "Mermaid 导图 + 来源注", icon: "mind-map", tone: "is-accent" },
+	{ action: "quiz-cards", label: "资料出题", desc: "四选一真题解析 + 闪卡", icon: "quiz-cards", tone: "tone-rose" },
 ];
 
 const QA_CHIPS: { label: string; prompt: string }[] = [
@@ -169,8 +171,13 @@ export class NotebookModal extends Modal {
 	private gatewayModel!: HTMLInputElement;
 	private vaultSelect!: HTMLSelectElement;
 	private studioCardEls = new Map<StudioAction, HTMLButtonElement>();
+	private studioGridHostEl: HTMLElement | null = null;
+	private topSegHostEl: HTMLElement | null = null;
+	private appearBtnEl: HTMLButtonElement | null = null;
+	private safeCloseBtn: HTMLButtonElement | null = null;
 	private jobUnsubscribe: (() => void) | null = null;
-	private atmosphereCleanup: (() => void) | null = null;
+	private atmosphere: ModalAtmosphereHandle | null = null;
+	private appearDrawer: AppearanceDrawerController | null = null;
 	private renderComponent: Component | null = null;
 	private latestJobs: ReadonlyArray<Readonly<BackgroundJob>> = [];
 	private readonly update = (): void => {
@@ -196,28 +203,48 @@ export class NotebookModal extends Modal {
 
 	onOpen(): void {
 		this.modalEl.addClass("dsv-studio-modal");
-		this.atmosphereCleanup = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
+		this.atmosphere = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
+		this.appearDrawer = createAppearanceDrawer(this.modalEl, this.app, this.plugin, {
+			onChanged: () => this.refreshAppearance(),
+			onVisibilityChange: (open) => this.atmosphere?.setPaused(open),
+			onOpenFullSettings: () => {
+				this.close();
+				this.plugin.openSettings();
+			},
+		});
+
 		const root = this.contentEl;
 		root.empty();
 		root.addClass("dsv-st-root");
 
-		// 0. 顶部安全区下拉手柄与防误触关闭键
-		mountSheetGrabber(root, this.modalEl, () => this.close(), {
-			showSafeClose: this.plugin.settings.uiClosePlacement === "safe-top",
-			closeTitle: "关闭",
-		});
+		// 0. 顶部安全区下拉手柄
+		mountSheetGrabber(root, this.modalEl, () => this.close(), { hintText: "下滑关闭" });
 
-		// 1. Editorial Header
-		const head = root.createDiv({ cls: "dsv-st-head" });
-		const titleWrap = head.createDiv({ cls: "dsv-st-title-wrap" });
+		// 1. 极简单行导航头（对齐 AI 指令抽屉：标题 + 整套 PPT + 外观抽屉 + 安全区收起）
+		const head = root.createDiv({ cls: "dsv-sheet-head dsv-st-sheet-head" });
+		const titleWrap = head.createDiv({ cls: "dsv-sheet-head-left dsv-st-title-wrap" });
 		titleWrap.createEl("h2", { text: "学习资料 AI 分析" });
 		this.subtitleEl = titleWrap.createDiv({ cls: "dsv-st-sub", text: "拖入 PDF / PPTX / 笔记，或开启 SAG2 全库溯源问答" });
-		const wholePpt = head.createEl("button", { cls: "dsv-st-whole-btn dsv-tactile", text: "整套 PPT 一键交给 DeepSeek" });
-		wholePpt.addEventListener("click", () => {
-			const whole = new WholePptModal(this.app, this.plugin);
-			whole.open();
-			this.plugin.revealModal?.(whole);
+
+		const headRight = head.createDiv({ cls: "dsv-sheet-head-right" });
+
+		this.appearBtnEl = headRight.createEl("button", { cls: "dsv-lq-icon-btn dsv-tactile" });
+		this.appearBtnEl.setAttribute("aria-label", "外观、自定义背景与图标");
+		this.appearBtnEl.setAttribute("title", "外观、自定义背景与图标");
+		this.renderAppearBtnIcon();
+		this.appearBtnEl.addEventListener("click", (evt) => {
+			evt.stopPropagation();
+			this.appearDrawer?.toggle();
 		});
+
+		this.safeCloseBtn = headRight.createEl("button", { cls: "dsv-close-pill dsv-tactile", text: "收起 ✕" });
+		this.safeCloseBtn.setAttribute("aria-label", "关闭");
+		this.safeCloseBtn.toggleClass("is-hidden", this.plugin.settings.uiClosePlacement !== "safe-top");
+		this.safeCloseBtn.addEventListener("click", () => this.close());
+
+		// 1.5 统一顶部分段切换条：🐟 AI 指令 | 学习资料 AI 分析
+		this.topSegHostEl = root.createDiv({ cls: "dsv-top-seg-wrap" });
+		this.renderTopSwitcher();
 
 		// 2. Segmented Tabs (智能资料袋 | 溯源问答 | Studio)
 		const tabs = root.createDiv({ cls: "dsv-st-tabs" });
@@ -248,12 +275,17 @@ export class NotebookModal extends Modal {
 		this.qaPaneEl = root.createDiv({ cls: "dsv-st-pane" });
 		this.buildQaPane(this.qaPaneEl);
 
-		// 6. Tab 3: Studio (Exact 2×3 Editorial Craft Grid from Video)
+		// 6. Tab 3: Studio (2×3 弹性卡片网格 + 开源图标 + 一行副标题)
 		this.studioPaneEl = root.createDiv({ cls: "dsv-st-pane" });
 		this.buildStudioPane(this.studioPaneEl);
 
 		// 7. Shared Rendered Output + Sticky Bottom Save Bar (shown on QA / Studio tabs)
 		this.resultHostEl = root.createDiv({ cls: "dsv-st-result-host" });
+
+		// 7.5 底部左侧关闭按钮（仅当防误触设置为 footer-left 时显示）
+		const footCloseRow = root.createDiv({ cls: "dsv-st-footer-close" });
+		const footCloseBtn = footCloseRow.createEl("button", { cls: "dsv-btn-quiet dsv-tactile", text: "关闭工作台" });
+		footCloseBtn.addEventListener("click", () => this.close());
 
 		// 8. Full-modal Drag-and-Drop support for PDF / PPTX / MD / TXT / CSV
 		this.bindDragDrop(root);
@@ -267,14 +299,53 @@ export class NotebookModal extends Modal {
 	}
 
 	onClose(): void {
-		this.atmosphereCleanup?.();
-		this.atmosphereCleanup = null;
+		this.appearDrawer?.destroy();
+		this.appearDrawer = null;
+		this.atmosphere?.destroy();
+		this.atmosphere = null;
 		this.state.listeners.delete(this.update);
 		this.jobUnsubscribe?.();
 		this.jobUnsubscribe = null;
 		this.renderComponent?.unload();
 		this.renderComponent = null;
 		this.contentEl.empty();
+	}
+
+	private renderAppearBtnIcon(): void {
+		if (!this.appearBtnEl) return;
+		this.appearBtnEl.empty();
+		appendPluginIcon(this.appearBtnEl, "settings", this.plugin.settings.uiIconPack, "dsv-ico-svg", 16);
+		if (!this.appearBtnEl.children.length) this.appearBtnEl.setText("⚙");
+	}
+
+	private renderTopSwitcher(): void {
+		if (!this.topSegHostEl) return;
+		this.topSegHostEl.empty();
+		const seg = this.topSegHostEl.createDiv({ cls: "dsv-top-seg" });
+
+		const aiBtn = seg.createEl("button", { cls: "dsv-top-seg-btn dsv-tactile" });
+		const fish = aiBtn.createEl("img", { cls: "dsv-inline-fish", attr: { src: FAB_ICON, alt: "" } });
+		fish.width = 18;
+		fish.height = 18;
+		aiBtn.createSpan({ text: "AI 指令" });
+		aiBtn.addEventListener("click", () => {
+			this.close();
+			void this.plugin.openAgent({});
+		});
+
+		const nbBtn = seg.createEl("button", { cls: "dsv-top-seg-btn is-active dsv-tactile" });
+		appendPluginIcon(nbBtn, "smart-bag", this.plugin.settings.uiIconPack, "dsv-ico-svg", 15);
+		nbBtn.createSpan({ text: "学习资料 AI 分析" });
+	}
+
+	private refreshAppearance(): void {
+		this.atmosphere?.refresh(this.plugin.settings);
+		this.safeCloseBtn?.toggleClass("is-hidden", this.plugin.settings.uiClosePlacement !== "safe-top");
+		this.renderAppearBtnIcon();
+		this.renderTopSwitcher();
+		this.renderStudioGrid();
+		this.renderSources();
+		this.renderDeckAiCard();
 	}
 
 	private buildDeckPane(parent: HTMLElement): void {
@@ -286,10 +357,16 @@ export class NotebookModal extends Modal {
 		currentBtn.addEventListener("click", () => void this.addCurrent());
 		const localBtn = btnRow.createEl("button", { cls: "dsv-st-pill-btn is-accent", text: "选择本地文件" });
 		localBtn.addEventListener("click", () => this.pickLocalFile());
-		const webToggle = btnRow.createEl("button", { cls: "dsv-st-pill-btn", text: "网页 / DOI" });
+		const webToggle = btnRow.createEl("button", { cls: "dsv-st-pill-btn dsv-tactile", text: "网页 / DOI" });
 		webToggle.addEventListener("click", () => {
 			this.webOpen = !this.webOpen;
 			this.webBarEl.toggleClass("is-open", this.webOpen);
+		});
+		const wholePpt = btnRow.createEl("button", { cls: "dsv-st-whole-btn dsv-tactile", text: "整套 PPT 一键交给 DeepSeek" });
+		wholePpt.addEventListener("click", () => {
+			const whole = new WholePptModal(this.app, this.plugin);
+			whole.open();
+			this.plugin.revealModal?.(whole);
 		});
 
 		// Inline collapsible Web / DOI row
@@ -325,53 +402,80 @@ export class NotebookModal extends Modal {
 		const pack = this.plugin.settings.uiIconPack;
 
 		const head = this.deckAiCardEl.createDiv({ cls: "dsv-st-ai-head" });
-		const ico = head.createDiv({ cls: "dsv-st-ai-ico" });
+		const ico = head.createDiv({ cls: "dsv-ico-badge is-sm is-accent" });
 		appendPluginIcon(ico, "sparkles", pack, "dsv-ico-svg", 17);
 		const titleBox = head.createDiv({ cls: "dsv-st-ai-titlebox" });
 		titleBox.createDiv({
 			cls: "dsv-st-ai-title",
-			text: count > 0 ? "智能资料 AI 分析建议" : "AI 学习资料分析已就绪",
+			text: count > 0 ? "AI 资料智能分析建议" : "AI 学习资料分析已就绪",
 		});
 		titleBox.createDiv({
 			cls: "dsv-st-ai-desc",
 			text:
 				count > 0
-					? `已就绪 ${count} 份资料（约 ${chars.toLocaleString()} 字）${sagStats?.noteCount ? ` + SAG2 索引 ${sagStats.noteCount} 篇库内笔记` : ""}，点下方直接出片或溯源提问。`
+					? `已就绪 ${count} 份资料（约 ${chars.toLocaleString()} 字）${sagStats?.noteCount ? ` + SAG2 ${sagStats.noteCount} 篇库内索引` : ""}，点下方建议即刻生成。`
 					: sagStats?.noteCount
-						? `本地 SAG2 已预索引 ${sagStats.noteCount} 篇笔记，无需手动添加也能直接去「溯源问答」跨笔记提问！`
+						? `本地 SAG2 已预索引 ${sagStats.noteCount} 篇笔记，无需手动添加也能直接跨全库溯源提问。`
 						: "支持 PDF 扫描试题识图、整套 PPT 后台拆解与 NotebookLM 风格溯源问答。",
 		});
 
-		const acts = this.deckAiCardEl.createDiv({ cls: "dsv-st-ai-acts" });
-		if (count === 0) {
-			const goQa = acts.createEl("button", { cls: "dsv-st-primary-btn is-sm dsv-tactile", text: "直接 SAG2 全库溯源问答" });
-			goQa.addEventListener("click", () => {
-				this.state.sag2Linkage = true;
-				this.state.activeTab = "qa";
-				notify(this.state);
-			});
-			const addCur = acts.createEl("button", { cls: "dsv-st-pill-btn dsv-tactile", text: "导入当前笔记开始分析" });
-			addCur.addEventListener("click", () => void this.addCurrent());
-		} else {
-			const toQa = acts.createEl("button", { cls: "dsv-st-primary-btn is-sm dsv-tactile", text: "进入溯源问答" });
-			toQa.addEventListener("click", () => {
-				this.state.activeTab = "qa";
-				notify(this.state);
-			});
-			const toGuide = acts.createEl("button", { cls: "dsv-st-pill-btn is-accent dsv-tactile", text: "一键生成学习指南" });
-			toGuide.addEventListener("click", () => {
-				this.state.activeTab = "studio";
-				this.state.activeAction = "study-guide";
-				notify(this.state);
-				void this.generate("study-guide");
-			});
-			const toMap = acts.createEl("button", { cls: "dsv-st-pill-btn dsv-tactile", text: "生成思维导图" });
-			toMap.addEventListener("click", () => {
-				this.state.activeTab = "studio";
-				this.state.activeAction = "mind-map";
-				notify(this.state);
-				void this.generate("mind-map");
-			});
+		const list = this.deckAiCardEl.createDiv({ cls: "dsv-ai-suggest-list" });
+		const rows: Array<{ text: string; onClick: () => void }> =
+			count === 0
+				? [
+						{
+							text: "直接开启 SAG2 全库溯源问答（0 Token 本地召回 + 引用编号）",
+							onClick: () => {
+								this.state.sag2Linkage = true;
+								this.state.activeTab = "qa";
+								notify(this.state);
+							},
+						},
+						{
+							text: "把当前正在看的笔记导入智能资料袋",
+							onClick: () => void this.addCurrent(),
+						},
+						{
+							text: "打开 Studio 六件套（指南 · 简报 · 问答 · 时间线 · 导图 · 出题）",
+							onClick: () => {
+								this.state.activeTab = "studio";
+								notify(this.state);
+							},
+						},
+					]
+				: [
+						{
+							text: "进入 NotebookLM 溯源问答（点击 [1][2] 展开原文摘录）",
+							onClick: () => {
+								this.state.activeTab = "qa";
+								notify(this.state);
+							},
+						},
+						{
+							text: "一键生成结构化《学习指南》（术语表 + 核心梳理 + 自测）",
+							onClick: () => {
+								this.state.activeTab = "studio";
+								this.state.activeAction = "study-guide";
+								notify(this.state);
+								void this.generate("study-guide");
+							},
+						},
+						{
+							text: "自动绘制 Mermaid《思维导图》并标注来源编号",
+							onClick: () => {
+								this.state.activeTab = "studio";
+								this.state.activeAction = "mind-map";
+								notify(this.state);
+								void this.generate("mind-map");
+							},
+						},
+					];
+
+		for (const row of rows) {
+			const btn = list.createEl("button", { cls: "dsv-ai-suggest-row dsv-tactile" });
+			btn.createSpan({ text: row.text });
+			btn.createSpan({ cls: "dsv-ai-suggest-arrow", text: "→" });
+			btn.addEventListener("click", row.onClick);
 		}
 	}
 
@@ -438,22 +542,8 @@ export class NotebookModal extends Modal {
 	}
 
 	private buildStudioPane(parent: HTMLElement): void {
-		const pack = this.plugin.settings.uiIconPack;
-		const grid = parent.createDiv({ cls: "dsv-st-grid" });
-		this.studioCardEls.clear();
-		for (const item of STUDIO_CARDS) {
-			const card = grid.createEl("button", { cls: "dsv-st-card dsv-tactile" });
-			if (this.state.activeAction === item.action) card.addClass("is-active");
-			const iconBox = card.createDiv({ cls: "dsv-st-card-icon" });
-			appendPluginIcon(iconBox, item.icon, pack, "dsv-st-svg", 22);
-			card.createDiv({ cls: "dsv-st-card-label", text: item.label });
-			card.addEventListener("click", () => {
-				this.state.activeAction = item.action;
-				for (const [act, el] of this.studioCardEls) el.toggleClass("is-active", act === item.action);
-				void this.generate(item.action);
-			});
-			this.studioCardEls.set(item.action, card);
-		}
+		this.studioGridHostEl = parent.createDiv({ cls: "dsv-st-grid" });
+		this.renderStudioGrid();
 
 		const hintRow = parent.createDiv({ cls: "dsv-st-hint-row" });
 		this.studioHintEl = hintRow.createEl("input", {
@@ -464,6 +554,27 @@ export class NotebookModal extends Modal {
 		this.studioHintEl.addEventListener("input", () => {
 			this.state.studioHint = this.studioHintEl.value;
 		});
+	}
+
+	private renderStudioGrid(): void {
+		if (!this.studioGridHostEl) return;
+		const pack = this.plugin.settings.uiIconPack;
+		this.studioGridHostEl.empty();
+		this.studioCardEls.clear();
+		for (const item of STUDIO_CARDS) {
+			const card = this.studioGridHostEl.createEl("button", { cls: "dsv-st-card dsv-lq-card dsv-tactile" });
+			if (this.state.activeAction === item.action) card.addClass("is-active");
+			const iconBox = card.createDiv({ cls: `dsv-ico-badge ${item.tone}` });
+			appendPluginIcon(iconBox, item.icon, pack, "dsv-st-svg", 20);
+			card.createDiv({ cls: "dsv-st-card-label", text: item.label });
+			card.createDiv({ cls: "dsv-st-card-desc", text: item.desc });
+			card.addEventListener("click", () => {
+				this.state.activeAction = item.action;
+				for (const [act, el] of this.studioCardEls) el.toggleClass("is-active", act === item.action);
+				void this.generate(item.action);
+			});
+			this.studioCardEls.set(item.action, card);
+		}
 	}
 
 	private buildModelSelector(parent: HTMLElement): void {
