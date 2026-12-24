@@ -1,6 +1,14 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **1.0.6**
+Everything needed to submit version **1.1.0**
+
+- **SAG2 Zero-Dependency Local Vault Pre-Indexing & Cache Optimization**: Automatically scans and incrementally indexes vault Markdown notes (`sag2-index.json`, live create/modify/rename/delete watchers) on iPhone, Android, and desktop with zero external API cost. Adds `rag_search_vault` and upgrades `search_notes` with abbreviation/synonym expansion (built-in + custom rules), BM25 + 2-hop expansion + greedy DPP deduplication under a sentence-safe character budget, plus a deterministic lexicographical vault map prefix to boost DeepSeek Prompt Cache hit rates and sharply reduce token consumption.
+- **Custom Learning Skills + DeepSeek Web-Research Skill Builder**: Keeps all six built-in skills (`Study`, `Exam Review`, `Paper`, `Journal`, `Thinking Framework`, `Free`) and lets users create, edit, and delete custom skills — or describe a study goal and let DeepSeek search the web to auto-generate a structured skill template.
+- **NotebookLM-Style Grounded Q&A & Actionable Empty States**: Upgrades Grounded Q&A with a **SAG2 Vault Linkage** toggle, multi-turn thread history, clickable `[1][2]` citation pills that expand inline source excerpts, and follow-up chips; replaces bare empty space with a clickable **Study Material AI Analysis** workspace and smart deck suggestions.
+- **Mobile Ergonomics, Safe-Area Swipe Sheet & Appearance Controls**: Adds a safe-area top grabber drawer (avoids phone top-right Control Center gestures, drag down to close, customizable close placement), top-level non-overlapping droplet skill menu, full-coverage mascot FAB preserving proven iOS/Android tap/drag handling, selectable open-source icon packs (`Lucide` ISC / `Phosphor Duotone` MIT), user-uploaded custom background photos (no bundled presets) with opacity & blur sliders, procedural optical backgrounds, ambient lighting, and subtle tactile press feedback.
+- Passes `eslint-plugin-obsidianmd` with 0 errors and all 18 test suites (including 11 new SAG2 & custom skill assertions).
+
+**1.0.6**
 
 - **Notebook Studio UI rebuilt in Editorial Craft v2**: three segmented pill tabs (`Deck` / `Grounded Q&A` / `Studio`), 2×3 bespoke monochrome SVG card grid, full-modal drag-and-drop, grouped source cards, and sticky `Save as note` + cache-hit footer (Light & Dark themes).
 - **Scanned / Exam PDF batch OCR & one-click exam solver**: detects low-text/scanned PDF pages, runs batch Vision OCR with stop/retry (auto-selecting `deepseek-flash` on the official endpoint), and connects directly to the exam-solving workflow.

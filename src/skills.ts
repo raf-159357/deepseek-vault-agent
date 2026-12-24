@@ -5,7 +5,22 @@ import type { VoiceMode } from "./types";
  * 这里只放基座与默认值，用户的补充存在 settings.skillMine 里，按 skill.id 取。
  */
 
-export type SkillId = "study" | "exam" | "paper" | "journal" | "nuwa" | "free";
+export type BuiltinSkillId = "study" | "exam" | "paper" | "journal" | "nuwa" | "free";
+export type SkillId = string;
+
+/** 用户自定义技能（支持手动填写或由 DeepSeek 联网调研自动生成） */
+export interface CustomSkill {
+	id: string;
+	name: string;
+	icon: string;
+	color: string;
+	desc: string;
+	fragment: string;
+	outline: string[];
+	folder: string;
+	moc?: string;
+	toggles?: SkillToggles;
+}
 
 /** 用户能喂给技能的东西：不一定是照片 */
 export type SkillInput = "photo" | "file" | "link" | "doi" | "text";
@@ -299,8 +314,46 @@ const FREE: Skill = {
 
 export const SKILLS: Skill[] = [STUDY, EXAM, PAPER, JOURNAL, NUWA, FREE];
 
-export function getSkill(id: string | undefined): Skill {
-	return SKILLS.find((s) => s.id === id) ?? JOURNAL;
+/** 把用户自定义技能转换成统一的 Skill 结构 */
+export function toSkill(custom: CustomSkill): Skill {
+	return {
+		id: custom.id,
+		name: custom.name || "自定义技能",
+		icon: (custom.icon || "定").slice(0, 2),
+		color: custom.color || "#5b5280",
+		desc: custom.desc || "用户自定义学习/写作模板",
+		inputs: ["photo", "file", "link", "doi", "text"],
+		builtin: {
+			fragment: custom.fragment || "按用户的自定义要求整理笔记，先给结论，不确定的部分明确标出，不编造。",
+			outline: Array.isArray(custom.outline) ? custom.outline.filter(Boolean) : [],
+			graph: custom.toggles?.graph === true,
+			questions: custom.toggles?.questions === true,
+			tools: ["rag_search_vault", "search_notes", "read_note", "read_url", "web_search", "list_folder", "write_note"],
+			defaultMode: "create-note",
+			folder: custom.folder || "",
+			moc: custom.moc || undefined,
+		},
+		defaults: { extraPrompt: "", toggles: { links: true, ...(custom.toggles ?? {}) } },
+		controls: ["graph", "links", "questions", "cards", "newFile"],
+	};
+}
+
+/** 合并内置技能 + 用户自定义技能 */
+export function getAllSkills(customSkills?: CustomSkill[]): Skill[] {
+	if (!Array.isArray(customSkills) || !customSkills.length) return SKILLS;
+	const extra = customSkills
+		.filter((c) => c && typeof c.id === "string" && c.id.trim() && !SKILLS.some((b) => b.id === c.id))
+		.map(toSkill);
+	return [...SKILLS, ...extra];
+}
+
+export function getSkill(id: string | undefined, customSkills?: CustomSkill[]): Skill {
+	const all = getAllSkills(customSkills);
+	return all.find((s) => s.id === id) ?? JOURNAL;
+}
+
+export function isBuiltinSkill(id: string): boolean {
+	return SKILLS.some((s) => s.id === id);
 }
 
 /** 把开关翻译成短句，模型比布尔值更认这种说法 */

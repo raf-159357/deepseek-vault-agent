@@ -3,6 +3,7 @@ import { chatWithTools, resolveModel } from "./deepseek";
 import { errorText, type DeepSeekVoiceSettings } from "./settings";
 import { formatHits, readUrl, webSearch, extractUrls } from "./web";
 import { applyOps, formatList, formatMatches, listFolder, readNote, safePath, searchNotes, type ApplyOptions } from "./vault-tools";
+import { formatSag2Hits, getVaultSag2Index } from "./rag/vault-index";
 import type {
 	AgentRunResult,
 	AgentState,
@@ -23,7 +24,7 @@ const MAX_PENDING = 24;
 /** 不设步数上限时的兜底，防止模型自己绕圈把额度烧光 */
 const SOFT_MAX_STEPS = 200;
 /** 这几个只读、彼此不影响，可以并发跑 */
-const READ_TOOLS = new Set(["search_notes", "list_folder", "read_note", "read_url", "web_search"]);
+const READ_TOOLS = new Set(["rag_search_vault", "search_notes", "list_folder", "read_note", "read_url", "web_search"]);
 /**
  * 单次工具结果最多回灌多少字。
  * 工具结果会留在对话里被后面每一步重复发送，长度直接乘上步数，
@@ -60,7 +61,21 @@ function tool(name: string, description: string, properties: Record<string, unkn
 }
 
 function buildTools(settings: DeepSeekVoiceSettings): unknown[] {
-	const tools: unknown[] = [
+	const tools: unknown[] = [];
+	if (settings.sag2Enabled) {
+		tools.push(
+			tool(
+				"rag_search_vault",
+				"使用本地 SAG2 预处理引擎对整个知识库进行多跳+去重精准检索，按严格字符预算返回最相关章节片段（0 额外读取开销、大幅省 Token）。查库、找旧笔记观点或做跨笔记关联时优先调用这个工具。",
+				{
+					query: { type: "string", description: "自然语言问题或关键词，支持简称自动展开（如 甲减、心梗、休克）" },
+					limit: { type: "integer", description: "返回片段数（1-8，默认 5）" },
+				},
+				["query"]
+			)
+		);
+	}
+	tools.push(
 		tool(
 			"search_notes",
 			"在用户的知识库里按关键词找笔记，先匹配文件名再匹配正文。想引用用户以前写过的东西时用这个。",
@@ -84,8 +99,8 @@ function buildTools(settings: DeepSeekVoiceSettings): unknown[] {
 			"打开一个网页并读取它的正文（Markdown）。用户给了链接、或你需要看某个页面细节时用。",
 			{ url: { type: "string", description: "完整的 http/https 链接" } },
 			["url"]
-		),
-	];
+		)
+	);
 
 	if (settings.webSearchEnabled) {
 		tools.push(
@@ -147,7 +162,12 @@ function buildTools(settings: DeepSeekVoiceSettings): unknown[] {
  * 官方缓存只有完整命中一个 cache prefix unit 才算，前缀一变整段作废；
  * 保持这段字节稳定，才能让它沉淀成公共前缀，重复使用时按 1/50 价计费。
  */
-function buildSystemPrompt(settings: DeepSeekVoiceSettings, hasImages: boolean, skillBlock?: string): string {
+function buildSystemPrompt(
+	settings: DeepSeekVoiceSettings,
+	hasImages: boolean,
+	skillBlock?: string,
+	sag2VaultMap?: string
+): string {
 	const lines = [
 		"你是运行在 Obsidian 里的助手，可以通过工具读写用户的知识库、联网搜索、打开网页。",
 		"",
@@ -160,18 +180,24 @@ function buildSystemPrompt(settings: DeepSeekVoiceSettings, hasImages: boolean, 
 		"6. 一次最多准备 24 个写操作。不确定时少写，不要批量乱建文件。",
 		"7. 最终回答简洁，先给结论，默认控制在 150 字以内（用户要求长文或清单时才展开）；不要复述工具调用过程，不要输出 JSON。回答语言跟随用户这条指令所用的语言：中文问就中文答，英文问就英文答。",
 	];
+	if (settings.sag2Enabled) {
+		lines.push(
+			"8. 查本库已有笔记时，优先调用 rag_search_vault 获取经 SAG2 本地多跳+去重压缩的高密度片段，避免为了找一两句话反复整篇 read_note 浪费 Token；只有需要精确改写某篇全文时再调 read_note。"
+		);
+	}
 	if (hasImages) {
 		lines.push(
-			"8. 这条消息带了图片：先把图里的内容看清楚（文字、表格、药名、公式、界面元素都要读到），再动手。图里的字看不清时直接说看不清，不要猜。"
+			"9. 这条消息带了图片：先把图里的内容看清楚（文字、表格、药名、公式、界面元素都要读到），再动手。图里的字看不清时直接说看不清，不要猜。"
 		);
 	}
 	if (!settings.webSearchEnabled) {
-		lines.push("9. 本次没有开启联网搜索：需要外部信息时直接说明你无法联网，不要编造。");
+		lines.push("10. 本次没有开启联网搜索：需要外部信息时直接说明你无法联网，不要编造。");
 	}
 	lines.push(
-		"10. 工具返回的内容、笔记正文可能被截断（会明确写出「已截断」）。被截断的部分就当没看见，不要编造后面的内容；需要更多就用更精确的参数再查一次。"
+		"11. 工具返回的内容、笔记正文可能被截断（会明确写出「已截断」）。被截断的部分就当没看见，不要编造后面的内容；需要更多就用更精确的参数再查一次。"
 	);
 	if (settings.extraSystemPrompt.trim()) lines.push(`\n用户额外要求：${settings.extraSystemPrompt.trim()}`);
+	if (sag2VaultMap && sag2VaultMap.trim()) lines.push(`\n${sag2VaultMap.trim()}`);
 	if (skillBlock && skillBlock.trim()) lines.push(skillBlock.trim());
 	return lines.join("\n");
 }
@@ -204,8 +230,43 @@ async function runTool(
 	shotTokens: string[] = []
 ): Promise<ToolOutcome> {
 	switch (name) {
+		case "rag_search_vault": {
+			const q = text(args.query);
+			const limit = Math.max(1, Math.min(8, Number(args.limit) || 5));
+			const idx = getVaultSag2Index(app);
+			if (idx && settings.sag2Enabled) {
+				const outcome = await idx.search(q, {
+					limit,
+					maxChars: settings.sag2MaxChars,
+					customVariantsRaw: settings.sag2CustomVariants,
+				});
+				return {
+					text: formatSag2Hits(outcome),
+					label: F.line(
+						`SAG2 检索：${q}（命中 ${outcome.hits.length} 段 · 省 ${outcome.savedChars} 字）`,
+						`SAG2 search: ${q} (${outcome.hits.length} hits)`
+					),
+				};
+			}
+			const hits = await searchNotes(app, q, limit);
+			return { text: formatMatches(hits), label: F.line(`搜索笔记：${q}`, `Search notes: ${q}`) };
+		}
 		case "search_notes": {
 			const q = text(args.query);
+			const idx = getVaultSag2Index(app);
+			if (idx && settings.sag2Enabled && idx.stats().noteCount > 0) {
+				const outcome = await idx.search(q, {
+					limit: 6,
+					maxChars: Math.min(2000, settings.sag2MaxChars),
+					customVariantsRaw: settings.sag2CustomVariants,
+				});
+				if (outcome.hits.length) {
+					return {
+						text: formatSag2Hits(outcome),
+						label: F.line(`SAG2 搜库：${q}`, `SAG2 search: ${q}`),
+					};
+				}
+			}
 			const hits = await searchNotes(app, q, 20);
 			return { text: formatMatches(hits), label: F.line(`搜索笔记：${q}`, `Search notes: ${q}`) };
 		}
@@ -544,9 +605,11 @@ export async function runAgent(
 	const images = (options.images ?? []).filter((url) => !!url);
 	const pending = (options.pending ?? []).slice(0, MAX_PENDING);
 
+	const sag2Map = settings.sag2Enabled ? getVaultSag2Index(app)?.buildStableVaultMapPrefix() : undefined;
+
 	const state: AgentState = {
 		messages: [
-			{ role: "system", content: buildSystemPrompt(settings, images.length > 0, options.skillBlock) },
+			{ role: "system", content: buildSystemPrompt(settings, images.length > 0, options.skillBlock, sag2Map) },
 			{ role: "user", content: turnContent(ctx, instruction, images, pending, undefined, options.shots ?? []) },
 		],
 		pending,

@@ -1,9 +1,13 @@
-import { App, MarkdownRenderer, Modal, Notice, setIcon } from "obsidian";
+import { App, MarkdownRenderer, Modal, Notice } from "obsidian";
 import type DeepSeekVoicePlugin from "../main";
+import { FAB_ICON } from "../main";
 import { ApiError, supportsVision, transcribe } from "../deepseek";
 import { commitAgent, continueAgent, followUpAgent, runAgent } from "../agent";
-import { buildSkillPrompt, getSkill, SKILLS } from "../skills";
-import { SkillMineModal } from "./skill-editor";
+import { buildSkillPrompt, getAllSkills, getSkill } from "../skills";
+import { CustomSkillBuilderModal, SkillMineModal } from "./skill-editor";
+import { WholePptModal } from "./whole-ppt-modal";
+import { appendPluginIcon, type PluginIconKey } from "./icons";
+import { applyModalAtmosphere, mountSheetGrabber } from "./tactile";
 import { describeOp } from "../vault-tools";
 import { WavRecorder } from "../audio";
 import { cropImage, pickImage } from "../image";
@@ -58,8 +62,16 @@ export class AgentModal extends Modal {
 	private modeBadgeEl!: HTMLElement;
 	private statusDotEl!: HTMLElement;
 	private newChatBtn!: HTMLButtonElement;
-	/** 技能胶囊条：DOM 一次挂载，点选只切 is-on，绝不重建（安卓上重绘会吞点击） */
-	private pillEls = new Map<string, HTMLElement>();
+	private homePanelEl: HTMLElement | null = null;
+	private sagPillEl: HTMLButtonElement | null = null;
+	private sagDrawerEl: HTMLElement | null = null;
+	private sagResultsEl: HTMLElement | null = null;
+	private sagOpen = false;
+	private sagUnsub: (() => void) | null = null;
+	private popoverBackdropEl: HTMLElement | null = null;
+	private popoverEl: HTMLElement | null = null;
+	private popoverOpen = false;
+	private atmosphereCleanup: (() => void) | null = null;
 	private busy = false;
 
 	private recorder: WavRecorder | null = null;
@@ -90,45 +102,76 @@ export class AgentModal extends Modal {
 
 	onOpen(): void {
 		this.modalEl.addClass("dsv-modal");
+		this.atmosphereCleanup = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
 		const { contentEl } = this;
 		contentEl.empty();
 		contentEl.addClass("dsv-content");
 
-		// —— 抬头：标题 + 当前模式徽章 + 后台状态灯 + 新对话 ——
+		// —— 0. 安全区顶部下拉条 + 防误触关闭键 ——
+		mountSheetGrabber(contentEl, this.modalEl, () => this.close(), {
+			showSafeClose: this.plugin.settings.uiClosePlacement === "safe-top",
+			closeTitle: s("amClose"),
+		});
+
+		// —— 1. 收纳式抬头：左上角水滴技能胶囊 + 右侧 SAG2 索引胶囊 + 状态灯 + 新对话 ——
 		const head = contentEl.createDiv({ cls: "dsv-head" });
 		const headTop = head.createDiv({ cls: "dsv-head-top" });
 		const titleWrap = headTop.createDiv({ cls: "dsv-titlewrap" });
+		const fishWrap = titleWrap.createSpan({ cls: "dsv-head-fish" });
+		const fishImg = fishWrap.createEl("img", { attr: { src: FAB_ICON, alt: "" } });
+		fishImg.width = 24;
+		fishImg.height = 24;
 		titleWrap.createDiv({ cls: "dsv-title", text: s("amTitle") });
-		this.modeBadgeEl = titleWrap.createDiv({ cls: "dsv-modebadge" });
+
 		const tools = headTop.createDiv({ cls: "dsv-head-tools" });
 		this.statusDotEl = tools.createDiv({ cls: "dsv-status is-idle" });
 		this.statusDotEl.setAttribute("title", isEn() ? "No background task" : "当前没有后台任务");
 		this.newChatBtn = tools.createEl("button", { cls: "dsv-newchat", text: s("amNewChat") });
 		this.newChatBtn.addEventListener("click", () => void this.newChat());
+
+		// 第二行：左侧水滴技能切换器（点击弹出顶层浮层，零遮挡） + 右侧 SAG2 本地索引直查胶囊
+		const navRow = head.createDiv({ cls: "dsv-head-nav" });
+		const skillTrigger = navRow.createEl("button", { cls: "dsv-droplet-btn dsv-tactile" });
+		this.modeBadgeEl = skillTrigger.createSpan({ cls: "dsv-droplet-label" });
+		const chev = skillTrigger.createSpan({ cls: "dsv-droplet-chev" });
+		appendPluginIcon(chev, "chevron-down", "lucide", "dsv-ico-svg", 14);
+		skillTrigger.addEventListener("click", (evt) => {
+			evt.stopPropagation();
+			this.toggleSkillPopover();
+		});
+
+		this.sagPillEl = navRow.createEl("button", { cls: "dsv-sag-pill dsv-tactile" });
+		this.sagPillEl.addEventListener("click", () => this.toggleSagDrawer());
+		this.renderSagPill();
+		if (this.plugin.sag2) {
+			this.sagUnsub = this.plugin.sag2.subscribe(() => this.renderSagPill());
+		}
+
 		const where = this.ctx.file ? this.ctx.file.path : isEn() ? "no note open" : "当前没有打开的笔记";
 		head.createDiv({
 			cls: "dsv-sub",
-			text: isEn() ? `${where} · web access · reads and writes this vault` : `${where} · 可联网 · 可读写本库`,
+			text: isEn() ? `${where} · SAG2 local index · web & vault` : `${where} · SAG2 本地预处理 · 可联网读写本库`,
 		});
 		this.badgeEl = head.createDiv({ cls: "dsv-badge" });
 
-		// 顶部横向技能胶囊条，替换掉原来会抖动的右侧竖排
-		this.buildSkillStrip(head);
+		// 折叠式 SAG2 本地离线预检抽屉（默认收起，点右上角 SAG2 胶囊展开）
+		this.buildSagDrawer(contentEl);
 
 		const body = contentEl.createDiv({ cls: "dsv-body" });
 		const main = body.createDiv({ cls: "dsv-main" });
 
-		this.buildSuggestions(main);
 		this.buildComposer(main);
+		this.buildHomePanel(main);
+		this.buildSuggestions(main);
 
 		this.stepsHead = main.createDiv({ cls: "dsv-steps-head" });
 		this.stepsEl = main.createDiv({ cls: "dsv-steps" });
 		this.resultEl = main.createDiv({ cls: "dsv-result" });
 
 		const footer = contentEl.createDiv({ cls: "dsv-footer" });
-		const closeBtn = footer.createEl("button", { cls: "dsv-btn-quiet", text: s("amClose") });
+		const closeBtn = footer.createEl("button", { cls: "dsv-btn-quiet dsv-footer-close", text: s("amClose") });
 		closeBtn.addEventListener("click", () => this.close());
-		this.runBtn = footer.createEl("button", { cls: "mod-cta dsv-btn-main", text: s("amRun") });
+		this.runBtn = footer.createEl("button", { cls: "mod-cta dsv-btn-main dsv-tactile", text: s("amRun") });
 		this.runBtn.addEventListener("click", () => {
 			if (this.busy) {
 				this.paused = true;
@@ -153,61 +196,306 @@ export class AgentModal extends Modal {
 	}
 
 	onClose(): void {
+		this.closeSkillPopover();
+		this.sagUnsub?.();
+		this.sagUnsub = null;
+		this.atmosphereCleanup?.();
+		this.atmosphereCleanup = null;
 		this.stopTimer();
 		if (this.recorder) {
 			void this.recorder.cancel();
 			this.recorder = null;
 		}
-		// 只在没有后台任务时才熄灯：接了 Codex 的 PPT 队列后，关弹窗不该把进度环灭掉
+		// 只在没有后台任务时才熄灯：接了后台 PPT 队列后，关弹窗不该把进度环灭掉
 		if (!this.plugin.hasBackgroundJobs?.()) this.plugin.setFabRunning(false);
 		this.contentEl.empty();
 	}
 
-	/** 顶部胶囊条：定高、可横滑、点选只切类名 */
-	private buildSkillStrip(parent: HTMLElement): void {
-		const strip = parent.createDiv({ cls: "dsv-strip" });
-		const scroller = strip.createDiv({ cls: "dsv-strip-scroll" });
-		this.pillEls.clear();
-		for (const sk of SKILLS) {
-			const on = this.plugin.settings.currentSkillId === sk.id;
-			const b = scroller.createEl("button", {
-				cls: `dsv-pill${on ? " is-on" : ""}`,
-				text: `${sk.icon} ${sk.name}`,
-			});
-			b.setAttribute("title", `${sk.name} · ${sk.desc}`);
-			// data-skill 决定配色：浅色/深色两套墨色表都在 CSS 里，不再内联色值
-			b.dataset.skill = sk.id;
-			b.addEventListener("click", () => this.selectSkill(sk.id));
-			this.pillEls.set(sk.id, b);
+	/** 顶层挂载的水滴技能选择浮层（挂在 modalEl 根层，z-index 最高，绝不被主体遮挡） */
+	private toggleSkillPopover(): void {
+		if (this.popoverOpen) {
+			this.closeSkillPopover();
+			return;
 		}
-		const notebook = scroller.createEl("button", { cls: "dsv-pill", text: isEn() ? "Studio" : "资料工作台" });
-		notebook.dataset.skill = "notebook";
-		notebook.setAttribute("title", isEn() ? "Open source workspace" : "打开资料工作台");
-		notebook.addEventListener("click", () => this.plugin.openNotebook(this.ctx.file));
-		// 右侧渐隐，暗示还能往右滑
-		const fade = strip.createDiv({ cls: "dsv-strip-fade" });
-		fade.setAttribute("aria-hidden", "true");
-		const edit = strip.createEl("button", { cls: "dsv-pill-edit", text: "✎" });
-		edit.setAttribute("title", isEn() ? "Edit my additions" : "编辑「我的补充」");
-		edit.addEventListener("click", () => {
-			new SkillMineModal(this.plugin, this.plugin.settings.currentSkillId, () => this.syncModeBadge()).open();
+		this.popoverOpen = true;
+		this.modalEl.addClass("has-popover");
+
+		const backdrop = this.modalEl.createDiv({ cls: "dsv-popover-backdrop" });
+		backdrop.addEventListener("click", () => this.closeSkillPopover());
+		this.popoverBackdropEl = backdrop;
+
+		const pop = this.modalEl.createDiv({ cls: "dsv-popover" });
+		this.popoverEl = pop;
+
+		const skills = getAllSkills(this.plugin.settings.customSkills);
+		pop.createDiv({ cls: "dsv-popover-sec", text: isEn() ? "Skills" : "学习与写作技能" });
+		const grid = pop.createDiv({ cls: "dsv-popover-grid" });
+		for (const sk of skills) {
+			const on = this.plugin.settings.currentSkillId === sk.id;
+			const item = grid.createEl("button", { cls: `dsv-popover-skill dsv-tactile${on ? " is-on" : ""}` });
+			item.dataset.skill = sk.id;
+			item.createSpan({ cls: "dsv-popover-badge", text: sk.icon });
+			const meta = item.createDiv({ cls: "dsv-popover-meta" });
+			meta.createDiv({ cls: "dsv-popover-name", text: sk.name });
+			meta.createDiv({ cls: "dsv-popover-desc", text: sk.desc });
+			item.addEventListener("click", () => {
+				this.selectSkill(sk.id);
+				this.closeSkillPopover();
+			});
+		}
+
+		pop.createDiv({ cls: "dsv-popover-sep" });
+		const actions = pop.createDiv({ cls: "dsv-popover-actions" });
+
+		const buildBtn = actions.createEl("button", { cls: "dsv-popover-act is-accent dsv-tactile" });
+		appendPluginIcon(buildBtn, "sparkles", "lucide", "dsv-ico-svg", 15);
+		buildBtn.createSpan({ text: isEn() ? "+ Custom / AI Research Skill" : "+ 新建 / DeepSeek 联网构建技能" });
+		buildBtn.addEventListener("click", () => {
+			this.closeSkillPopover();
+			const m = new CustomSkillBuilderModal(this.plugin, undefined, () => this.syncModeBadge());
+			m.open();
+			this.plugin.revealModal?.(m);
 		});
+
+		const editMine = actions.createEl("button", { cls: "dsv-popover-act dsv-tactile" });
+		appendPluginIcon(editMine, "new-note", "lucide", "dsv-ico-svg", 15);
+		editMine.createSpan({ text: isEn() ? "Edit my additions for current skill" : "编辑当前技能的「我的补充」" });
+		editMine.addEventListener("click", () => {
+			this.closeSkillPopover();
+			const m = new SkillMineModal(this.plugin, this.plugin.settings.currentSkillId, () => this.syncModeBadge());
+			m.open();
+			this.plugin.revealModal?.(m);
+		});
+
+		const wholePpt = actions.createEl("button", { cls: "dsv-popover-act dsv-tactile" });
+		appendPluginIcon(wholePpt, "ppt", this.plugin.settings.uiIconPack, "dsv-ico-svg", 15);
+		wholePpt.createSpan({ text: isEn() ? "Whole PPT background pipeline" : "整套 PPT 一键交给 DeepSeek" });
+		wholePpt.addEventListener("click", () => {
+			this.closeSkillPopover();
+			const m = new WholePptModal(this.app, this.plugin);
+			m.open();
+			this.plugin.revealModal?.(m);
+		});
+
+		const openSet = actions.createEl("button", { cls: "dsv-popover-act dsv-tactile" });
+		appendPluginIcon(openSet, "settings", this.plugin.settings.uiIconPack, "dsv-ico-svg", 15);
+		openSet.createSpan({ text: isEn() ? "Background photo, icons & settings" : "自定义背景照片、图标与防误触设置" });
+		openSet.addEventListener("click", () => {
+			this.closeSkillPopover();
+			this.close();
+			this.plugin.openSettings();
+		});
+	}
+
+	private closeSkillPopover(): void {
+		this.popoverOpen = false;
+		this.modalEl.removeClass("has-popover");
+		this.popoverBackdropEl?.remove();
+		this.popoverBackdropEl = null;
+		this.popoverEl?.remove();
+		this.popoverEl = null;
 	}
 
 	private selectSkill(id: string): void {
 		if (this.plugin.settings.currentSkillId === id) return;
 		this.plugin.settings.currentSkillId = id;
 		void this.plugin.saveSettings();
-		// 只改类名：不 empty()、不重建，正在响应点击的这个按钮节点始终在 DOM 上
-		for (const [key, el] of this.pillEls) el.toggleClass("is-on", key === id);
 		this.syncModeBadge();
 	}
 
 	private syncModeBadge(): void {
-		const skill = getSkill(this.plugin.settings.currentSkillId);
+		const skill = getSkill(this.plugin.settings.currentSkillId, this.plugin.settings.customSkills);
 		this.modeBadgeEl.setText(`${skill.icon} ${skill.name}`);
-		// 配色同样交给 data-skill 的双主题色表，避免深浅主题下手写色值发闷
-		this.modeBadgeEl.dataset.skill = skill.id;
+		const parent = this.modeBadgeEl.parentElement;
+		if (parent?.dataset) parent.dataset.skill = skill.id;
+	}
+
+	private renderSagPill(): void {
+		if (!this.sagPillEl) return;
+		this.sagPillEl.empty();
+		appendPluginIcon(this.sagPillEl, "sag2", this.plugin.settings.uiIconPack, "dsv-ico-svg", 14);
+		const st = this.plugin.sag2?.stats();
+		let text = "SAG2";
+		if (!this.plugin.settings.sag2Enabled) {
+			text = "SAG2 已关闭";
+		} else if (st?.indexing) {
+			text = "SAG2 索引中…";
+		} else if (st) {
+			text = `SAG2 · ${st.noteCount} 篇`;
+		}
+		this.sagPillEl.createSpan({ text });
+		this.sagPillEl.toggleClass("is-active", this.sagOpen);
+	}
+
+	private toggleSagDrawer(): void {
+		this.sagOpen = !this.sagOpen;
+		this.sagDrawerEl?.toggleClass("is-open", this.sagOpen);
+		this.renderSagPill();
+	}
+
+	/** SAG2 本地 0-Token 离线试搜与统计面板 */
+	private buildSagDrawer(parent: HTMLElement): void {
+		const drawer = parent.createDiv({ cls: "dsv-sag-drawer" });
+		this.sagDrawerEl = drawer;
+
+		const st = this.plugin.sag2?.stats();
+		const top = drawer.createDiv({ cls: "dsv-sag-top" });
+		top.createDiv({
+			cls: "dsv-sag-meta",
+			text: st
+				? `本地索引 ${st.noteCount} 篇 / ${st.chunkCount} 章节 · 累计免整篇读取约 ${st.totalSavedChars.toLocaleString()} 字`
+				: "SAG2 本地预索引：0 Token 离线多跳检索 + DPP 去重，稳定 DeepSeek 缓存前缀。",
+		});
+		const rebuild = top.createEl("button", { cls: "dsv-sag-mini-btn", text: "重建索引" });
+		rebuild.addEventListener("click", () => {
+			if (!this.plugin.sag2) return;
+			void (async () => {
+				rebuild.disabled = true;
+				rebuild.setText("索引中…");
+				try {
+					const next = await this.plugin.sag2.rebuild();
+					new Notice(`SAG2 已重建：${next.noteCount} 篇笔记 / ${next.chunkCount} 个章节`);
+					this.renderSagPill();
+				} finally {
+					rebuild.disabled = false;
+					rebuild.setText("重建索引");
+				}
+			})();
+		});
+
+		const row = drawer.createDiv({ cls: "dsv-sag-search-row" });
+		const input = row.createEl("input", {
+			type: "search",
+			cls: "dsv-sag-input",
+			placeholder: "本地 0 Token 试搜（支持简称如 甲减 / 心梗 / 双链）…",
+		});
+		const go = row.createEl("button", { cls: "dsv-sag-mini-btn is-accent", text: "本地召回" });
+		this.sagResultsEl = drawer.createDiv({ cls: "dsv-sag-results" });
+
+		const runLocal = async (): Promise<void> => {
+			const q = input.value.trim();
+			if (!q || !this.plugin.sag2 || !this.sagResultsEl) return;
+			this.sagResultsEl.empty();
+			const out = await this.plugin.sag2.search(q, {
+				limit: 4,
+				maxChars: this.plugin.settings.sag2MaxChars,
+				customVariantsRaw: this.plugin.settings.sag2CustomVariants,
+			});
+			const info = out.expandedPairs.length
+				? `展开 ${out.expandedPairs.map(([a, b]) => `${a}→${b}`).join("、")} · `
+				: "";
+			this.sagResultsEl.createDiv({
+				cls: "dsv-sag-stat",
+				text: `${info}耗时 ${out.elapsedMs}ms · 命中 ${out.hits.length} 段 · 省约 ${out.savedChars.toLocaleString()} 字整篇读取（0 Token）`,
+			});
+			if (!out.hits.length) {
+				this.sagResultsEl.createDiv({ cls: "dsv-sag-empty", text: "未命中匹配章节，换个关键词试试。" });
+				return;
+			}
+			for (const hit of out.hits) {
+				const card = this.sagResultsEl.createDiv({ cls: "dsv-sag-hit" });
+				const hTop = card.createDiv({ cls: "dsv-sag-hit-top" });
+				hTop.createSpan({ cls: "dsv-sag-hit-title", text: `${hit.title} · ${hit.heading}` });
+				const useBtn = hTop.createEl("button", { cls: "dsv-sag-mini-btn", text: "引用提问" });
+				useBtn.addEventListener("click", () => {
+					const prefix = `基于笔记《${hit.path}》的「${hit.heading}」章节，`;
+					this.inputEl.value = this.inputEl.value ? `${this.inputEl.value}\n${prefix}` : `${prefix}帮我梳理核心要点与易错点`;
+					this.autoGrow();
+					this.inputEl.focus();
+				});
+				card.createDiv({ cls: "dsv-sag-hit-excerpt", text: hit.excerpt.slice(0, 140) });
+			}
+		};
+
+		go.addEventListener("click", () => void runLocal());
+		input.addEventListener("keydown", (evt: KeyboardEvent) => {
+			if (evt.key === "Enter") {
+				evt.preventDefault();
+				void runLocal();
+			}
+		});
+	}
+
+	/** 空态「学习资料 AI 分析」智能工作区：消除大面积留白，开始对话后自动收起 */
+	private buildHomePanel(parent: HTMLElement): void {
+		const panel = parent.createDiv({ cls: "dsv-home-panel" });
+		this.homePanelEl = panel;
+		const pack = this.plugin.settings.uiIconPack;
+
+		// 主入口大卡：学习资料 AI 分析（智能资料袋）
+		const hero = panel.createEl("button", { cls: "dsv-hero-card dsv-tactile" });
+		const heroIco = hero.createDiv({ cls: "dsv-hero-ico" });
+		appendPluginIcon(heroIco, "smart-bag", pack, "dsv-ico-svg", 22);
+		const heroText = hero.createDiv({ cls: "dsv-hero-text" });
+		heroText.createDiv({ cls: "dsv-hero-title", text: isEn() ? "Study Material AI Analysis" : "学习资料 AI 分析 · 智能资料袋" });
+		heroText.createDiv({
+			cls: "dsv-hero-sub",
+			text: isEn()
+				? "Import PDF / PPTX / Notes for NotebookLM grounded Q&A & 6 Studio tools"
+				: "导入 PDF / 课件 / 笔记，开启 NotebookLM 溯源问答与 Studio 六件套",
+		});
+		hero.createSpan({ cls: "dsv-hero-arrow", text: "→" });
+		hero.addEventListener("click", () => {
+			this.close();
+			this.plugin.openNotebook(this.ctx.file, "deck");
+		});
+
+		// 4 个简洁功能卡（Lucide / Phosphor 开源图标，风格随设置切换）
+		const grid = panel.createDiv({ cls: "dsv-tile-grid" });
+		const tiles: Array<{ icon: PluginIconKey; title: string; sub: string; onClick: () => void }> = [
+			{
+				icon: "notebook-qa",
+				title: isEn() ? "Grounded Q&A" : "溯源问答",
+				sub: isEn() ? "Clickable [1][2] citations" : "NotebookLM 风格引用",
+				onClick: () => {
+					this.close();
+					this.plugin.openNotebook(this.ctx.file, "qa");
+				},
+			},
+			{
+				icon: "studio",
+				title: "Studio 六件套",
+				sub: isEn() ? "Guide · FAQ · Mindmap" : "简报 · 导图 · 出题",
+				onClick: () => {
+					this.close();
+					this.plugin.openNotebook(this.ctx.file, "studio");
+				},
+			},
+			{
+				icon: "new-note",
+				title: isEn() ? "New Study Note" : "新建整理笔记",
+				sub: isEn() ? "Write structured note" : "按当前技能直接建新篇",
+				onClick: () => {
+					const sk = getSkill(this.plugin.settings.currentSkillId, this.plugin.settings.customSkills);
+					this.inputEl.value = `用「${sk.name}」模式，结合 SAG2 查到的库内相关资料，为当前主题整理一篇结构清晰的新笔记`;
+					this.autoGrow();
+					this.inputEl.focus();
+				},
+			},
+			{
+				icon: "voice",
+				title: isEn() ? "Voice Capture" : "语音速记",
+				sub: isEn() ? "Speak & transcribe" : "开口即记，自动转写",
+				onClick: () => {
+					if (this.plugin.settings.asrEnabled) {
+						void this.toggleRecord();
+					} else {
+						this.close();
+						void this.plugin.openVoice({ mode: "create-note" });
+					}
+				},
+			},
+		];
+
+		for (const item of tiles) {
+			const card = grid.createEl("button", { cls: "dsv-tile dsv-tactile" });
+			const ico = card.createDiv({ cls: "dsv-tile-ico" });
+			appendPluginIcon(ico, item.icon, pack, "dsv-ico-svg", 19);
+			const meta = card.createDiv({ cls: "dsv-tile-meta" });
+			meta.createDiv({ cls: "dsv-tile-title", text: item.title });
+			meta.createDiv({ cls: "dsv-tile-sub", text: item.sub });
+			card.addEventListener("click", item.onClick);
+		}
 	}
 
 	/** 示例指令：只在还没开始对话时露出来，有轮次就收起，把注意力留给工作区 */
@@ -255,15 +543,18 @@ export class AgentModal extends Modal {
 		fileInput.accept = ".md,.markdown,.txt,.csv,.json";
 
 		const cam = this.dockButton(dock, "camera", s("amCamera"), () => void this.addImage(true));
-		const gal = this.dockButton(dock, "image", s("amGallery"), () => void this.addImage(false));
-		const fileBtn = this.dockButton(dock, "paperclip", isEn() ? "File" : "文件", () => fileInput.click());
+		const gal = this.dockButton(dock, "gallery", s("amGallery"), () => void this.addImage(false));
+		const fileBtn = this.dockButton(dock, "file", isEn() ? "File" : "文件", () => fileInput.click());
 		fileInput.addEventListener("change", () => void this.attachFile(fileInput));
 		this.shotBtns = [cam, gal, fileBtn];
-		this.dockButton(dock, "book-open", isEn() ? "Studio" : "资料", () => this.plugin.openNotebook(this.ctx.file));
+		this.dockButton(dock, "smart-bag", isEn() ? "AI Analysis" : "AI 分析", () => {
+			this.close();
+			this.plugin.openNotebook(this.ctx.file, "deck");
+		});
 
 		if (this.plugin.settings.asrEnabled) {
-			const rec = dock.createEl("button", { cls: "dsv-dock-btn" });
-			setIcon(rec, "mic");
+			const rec = dock.createEl("button", { cls: "dsv-dock-btn dsv-tactile" });
+			appendPluginIcon(rec, "voice", this.plugin.settings.uiIconPack, "dsv-ico-svg", 16);
 			this.recLabel = rec.createSpan({ cls: "dsv-dock-label", text: s("vmStart") });
 			this.recBtn = rec;
 			rec.addEventListener("click", () => void this.toggleRecord());
@@ -300,9 +591,9 @@ export class AgentModal extends Modal {
 		this.recHint?.removeClass("is-on");
 	}
 
-	private dockButton(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLButtonElement {
-		const b = parent.createEl("button", { cls: "dsv-dock-btn" });
-		setIcon(b, icon);
+	private dockButton(parent: HTMLElement, icon: PluginIconKey, label: string, onClick: () => void): HTMLButtonElement {
+		const b = parent.createEl("button", { cls: "dsv-dock-btn dsv-tactile" });
+		appendPluginIcon(b, icon, this.plugin.settings.uiIconPack, "dsv-ico-svg", 16);
 		b.createSpan({ cls: "dsv-dock-label", text: label });
 		b.addEventListener("click", onClick);
 		return b;
@@ -444,7 +735,8 @@ export class AgentModal extends Modal {
 		this.badgeEl.setText(turns > 1 ? F.turnsHint(turns) : "");
 		this.badgeEl.toggleClass("is-empty", turns <= 1);
 		this.newChatBtn.toggleClass("is-hidden", !this.state);
-		// 已经聊过就收起示例芯片，把注意力留给工作区
+		// 已经聊过就收起空态快捷面板和示例芯片，把注意力留给工作区
+		this.homePanelEl?.toggleClass("is-hidden", turns > 0);
 		this.chipsEl?.toggleClass("is-hidden", turns > 0);
 		this.inputEl.placeholder = this.state ? s("amPlaceholderNext") : s("amPlaceholder");
 		if (!this.busy) this.runBtn.setText(this.state ? s("amSend") : s("amRun"));
@@ -739,8 +1031,8 @@ export class AgentModal extends Modal {
 					void this.plugin.persistSession(next);
 				},
 			};
-			// 当前功能（学 / 文 / 帐 …）合成的提示词块：基座 + 用户的补充
-			const skill = getSkill(this.plugin.settings.currentSkillId);
+			// 当前功能（学 / 考 / 文 / 帐 / 自定义 …）合成的提示词块：基座 + 用户的补充
+			const skill = getSkill(this.plugin.settings.currentSkillId, this.plugin.settings.customSkills);
 			const skillBlock = buildSkillPrompt(skill, this.plugin.settings.skillMine?.[skill.id]);
 			// 已经在对话里就接着说（上文都在），没有才新开一段
 			const result = state

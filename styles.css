@@ -2657,3 +2657,1056 @@
 .dsv-studio-modal.dsv-nofx {
 	transform: none !important;
 }
+
+/* ============================================================================
+   1.1.0 全面升级：大肥鱼全覆盖、安全区抽屉、水滴收纳、SAG2 预检、NotebookLM 溯源、光学氛围
+   ============================================================================ */
+
+/* 大肥鱼悬浮球整圆全覆盖（无遮挡文字徽章） */
+.dsv-fab-art {
+	width: 52px;
+	height: 52px;
+}
+
+.dsv-fab-art img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.dsv-sheet-modal {
+	position: relative;
+	overflow: hidden;
+}
+
+.dsv-sheet-modal .modal-content {
+	position: relative;
+	z-index: 2;
+	background: transparent;
+}
+
+.dsv-sheet-modal.is-sheet-dragging {
+	transition: none !important;
+	transform: translateY(var(--dsv-drag-y, 0px)) !important;
+}
+
+/* 移动端防误触安全区抽屉：避开手机顶栏与右上角控制中心下滑手势 */
+.is-mobile .dsv-sheet-modal {
+	margin-top: calc(env(safe-area-inset-top, 18px) + 28px);
+	height: calc(100% - env(safe-area-inset-top, 18px) - 28px);
+	max-height: calc(100% - env(safe-area-inset-top, 18px) - 28px);
+	border-radius: 22px 22px 0 0;
+	box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.22);
+}
+
+.is-mobile .dsv-sheet-modal .modal-close-button {
+	display: none;
+}
+
+.dsv-grabber-bar {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	min-height: 26px;
+	margin: -6px 0 2px;
+	flex: 0 0 auto;
+}
+
+.dsv-grabber-zone {
+	flex: 1 1 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 28px;
+	cursor: grab;
+	touch-action: none;
+}
+
+.dsv-grabber-pill {
+	width: 38px;
+	height: 4px;
+	border-radius: 999px;
+	background: var(--background-modifier-border-hover, var(--background-modifier-border));
+	opacity: 0.9;
+}
+
+.dsv-safe-close {
+	position: absolute;
+	right: 0;
+	top: 50%;
+	transform: translateY(-50%);
+	width: 30px;
+	height: 30px;
+	min-height: 30px;
+	padding: 0;
+	border-radius: 999px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+	box-shadow: none;
+	touch-action: manipulation;
+}
+
+.dsv-safe-close::after {
+	content: "";
+	position: absolute;
+	inset: -8px;
+}
+
+.dsv-safe-close:hover {
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+}
+
+.is-mobile .dsv-sheet-modal[data-dsv-close="safe-top"] .dsv-footer-close,
+.is-mobile .dsv-sheet-modal[data-dsv-close="swipe-only"] .dsv-footer-close {
+	display: none;
+}
+
+/* —— 背景与光学氛围层（纯 GPU 合成，绝不卡顿） —— */
+.dsv-bg-stage {
+	position: absolute;
+	inset: 0;
+	z-index: 0;
+	pointer-events: none;
+	overflow: hidden;
+	border-radius: inherit;
+}
+
+.dsv-bg-photo {
+	position: absolute;
+	inset: -14px;
+	width: calc(100% + 28px);
+	height: calc(100% + 28px);
+	object-fit: cover;
+	object-position: center;
+}
+
+.dsv-bg-veil {
+	position: absolute;
+	inset: 0;
+	background: var(--background-primary);
+	opacity: 0.72;
+}
+
+.theme-dark .dsv-bg-veil {
+	opacity: 0.76;
+}
+
+.dsv-optical {
+	position: absolute;
+	inset: 0;
+}
+
+.dsv-optical-a,
+.dsv-optical-b {
+	position: absolute;
+	border-radius: 50%;
+	will-change: transform, opacity;
+}
+
+.dsv-optical.is-washi .dsv-optical-a {
+	inset: 0;
+	border-radius: 0;
+	background: radial-gradient(circle at 18% 8%, rgba(168, 134, 92, 0.06), transparent 52%);
+}
+
+.dsv-optical.is-komorebi .dsv-optical-a {
+	width: 340px;
+	height: 340px;
+	top: -110px;
+	right: -80px;
+	background: radial-gradient(circle, rgba(212, 178, 108, 0.22) 0%, rgba(120, 166, 128, 0.08) 48%, transparent 72%);
+	animation: dsv-drift-a 16s ease-in-out infinite alternate;
+}
+
+.dsv-optical.is-komorebi .dsv-optical-b {
+	width: 280px;
+	height: 280px;
+	bottom: -90px;
+	left: -70px;
+	background: radial-gradient(circle, rgba(114, 164, 126, 0.16) 0%, transparent 70%);
+	animation: dsv-drift-b 20s ease-in-out infinite alternate;
+}
+
+.dsv-optical.is-rain .dsv-optical-a {
+	width: 380px;
+	height: 380px;
+	top: -130px;
+	left: -80px;
+	background: radial-gradient(circle, rgba(96, 146, 204, 0.18) 0%, transparent 70%);
+	animation: dsv-drift-a 18s ease-in-out infinite alternate;
+}
+
+.dsv-optical.is-rain .dsv-optical-b {
+	inset: 0;
+	border-radius: 0;
+	background: repeating-linear-gradient(
+		106deg,
+		transparent 0px,
+		transparent 42px,
+		rgba(130, 174, 224, 0.045) 43px,
+		transparent 45px
+	);
+}
+
+.dsv-optical.is-caustics .dsv-optical-a {
+	width: 360px;
+	height: 360px;
+	top: -120px;
+	right: -70px;
+	background: radial-gradient(circle, rgba(64, 182, 194, 0.2) 0%, rgba(77, 107, 254, 0.06) 52%, transparent 74%);
+	animation: dsv-drift-a 14s ease-in-out infinite alternate;
+}
+
+.dsv-optical.is-caustics .dsv-optical-b {
+	width: 300px;
+	height: 300px;
+	bottom: -90px;
+	left: -60px;
+	background: radial-gradient(circle, rgba(58, 174, 160, 0.15) 0%, transparent 70%);
+	animation: dsv-drift-b 17s ease-in-out infinite alternate;
+}
+
+.dsv-optical.is-fluid .dsv-optical-a {
+	width: 360px;
+	height: 360px;
+	top: -120px;
+	left: 12%;
+	background: radial-gradient(circle, rgba(132, 106, 224, 0.18) 0%, rgba(76, 166, 214, 0.08) 52%, transparent 72%);
+	animation: dsv-drift-a 15s ease-in-out infinite alternate;
+}
+
+.dsv-optical.is-fluid .dsv-optical-b {
+	width: 320px;
+	height: 320px;
+	bottom: -100px;
+	right: -60px;
+	background: radial-gradient(circle, rgba(212, 134, 164, 0.14) 0%, transparent 72%);
+	animation: dsv-drift-b 19s ease-in-out infinite alternate;
+}
+
+.has-popover .dsv-optical-a,
+.has-popover .dsv-optical-b {
+	animation-play-state: paused;
+}
+
+@keyframes dsv-drift-a {
+	from {
+		transform: translate3d(0, 0, 0) scale(1);
+	}
+	to {
+		transform: translate3d(-18px, 14px, 0) scale(1.07);
+	}
+}
+
+@keyframes dsv-drift-b {
+	from {
+		transform: translate3d(0, 0, 0) scale(1);
+	}
+	to {
+		transform: translate3d(16px, -12px, 0) scale(1.06);
+	}
+}
+
+/* Linear 天窗顶光 & Apple 边缘呼吸光 */
+.dsv-lighting.is-linear-top {
+	position: absolute;
+	top: 0;
+	left: 8%;
+	right: 8%;
+	height: 2px;
+	background: linear-gradient(90deg, transparent, rgba(var(--interactive-accent-rgb), 0.72), transparent);
+	box-shadow: 0 6px 28px rgba(var(--interactive-accent-rgb), 0.24);
+}
+
+.dsv-lighting.is-apple-edge {
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 26px rgba(var(--interactive-accent-rgb), 0.08);
+}
+
+/* 按压触感（严禁弹跳落地，仅克制缩放/微跟随） */
+.dsv-tactile {
+	transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 140ms ease, border-color 140ms ease;
+	will-change: transform;
+}
+
+.dsv-sheet-modal[data-dsv-feel="crisp"] .dsv-tactile.is-tactile-down {
+	transform: scale(0.972);
+}
+
+.dsv-sheet-modal[data-dsv-feel="jelly"] .dsv-tactile {
+	transition: transform 240ms cubic-bezier(0.22, 1.24, 0.36, 1), background-color 140ms ease, border-color 140ms ease;
+}
+
+.dsv-sheet-modal[data-dsv-feel="jelly"] .dsv-tactile.is-tactile-down {
+	transform: scale(0.952, 0.976);
+}
+
+.dsv-sheet-modal[data-dsv-feel="magnetic"] .dsv-tactile.is-tactile-down {
+	transform: translate3d(var(--dsv-mx, 0px), var(--dsv-my, 0px), 0) scale(0.976);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.dsv-optical-a,
+	.dsv-optical-b {
+		animation: none !important;
+	}
+	.dsv-tactile.is-tactile-down {
+		transform: none !important;
+	}
+}
+
+/* —— 抬头：大肥鱼头像 + 水滴技能收纳按钮 + SAG2 预检胶囊 —— */
+.dsv-head-fish {
+	width: 24px;
+	height: 24px;
+	border-radius: 50%;
+	overflow: hidden;
+	flex: 0 0 24px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+}
+
+.dsv-head-fish img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	display: block;
+}
+
+.dsv-head-nav {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-top: 8px;
+	flex-wrap: wrap;
+}
+
+.dsv-droplet-btn {
+	--sk: var(--interactive-accent);
+	--sk-soft: rgba(var(--interactive-accent-rgb), 0.11);
+	--sk-line: rgba(var(--interactive-accent-rgb), 0.38);
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 32px;
+	padding: 4px 12px;
+	border-radius: 999px;
+	border: 1px solid var(--sk-line);
+	background: var(--sk-soft);
+	color: var(--sk);
+	font-size: 0.83em;
+	font-weight: 600;
+	box-shadow: none;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.dsv-droplet-chev {
+	display: inline-flex;
+	align-items: center;
+	opacity: 0.78;
+}
+
+.dsv-sag-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	min-height: 30px;
+	padding: 4px 11px;
+	border-radius: 999px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-size: 0.77em;
+	font-weight: 500;
+	box-shadow: none;
+	cursor: pointer;
+	touch-action: manipulation;
+}
+
+.dsv-sag-pill.is-active,
+.dsv-sag-pill:hover {
+	border-color: rgba(46, 111, 120, 0.45);
+	background: rgba(46, 111, 120, 0.11);
+	color: #2e6f78;
+}
+
+.theme-dark .dsv-sag-pill.is-active,
+.theme-dark .dsv-sag-pill:hover {
+	border-color: rgba(104, 190, 201, 0.48);
+	background: rgba(104, 190, 201, 0.16);
+	color: #68bec9;
+}
+
+/* 顶层水滴弹出菜单（挂在 modalEl 根层，z-index 绝对最高，彻底解决重叠问题） */
+.dsv-popover-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 70;
+	background: rgba(12, 14, 20, 0.24);
+}
+
+.dsv-popover {
+	position: absolute;
+	left: 14px;
+	right: 14px;
+	top: 98px;
+	z-index: 75;
+	max-height: min(68vh, 480px);
+	overflow-y: auto;
+	padding: 12px;
+	border-radius: 16px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24);
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	animation: dsv-fade 140ms ease-out both;
+}
+
+.dsv-popover-sec {
+	font-size: 0.74em;
+	font-weight: 600;
+	color: var(--text-faint);
+	padding: 0 4px;
+}
+
+.dsv-popover-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 7px;
+}
+
+.dsv-popover-skill {
+	--sk: var(--interactive-accent);
+	--sk-soft: rgba(var(--interactive-accent-rgb), 0.11);
+	--sk-line: rgba(var(--interactive-accent-rgb), 0.4);
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 9px 10px;
+	border-radius: 12px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	text-align: left;
+	box-shadow: none;
+	cursor: pointer;
+	height: auto;
+}
+
+.dsv-popover-skill.is-on {
+	border-color: var(--sk-line);
+	background: var(--sk-soft);
+}
+
+.dsv-popover-badge {
+	width: 24px;
+	height: 24px;
+	flex: 0 0 24px;
+	border-radius: 8px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--sk-soft);
+	color: var(--sk);
+	font-size: 0.8em;
+	font-weight: 700;
+}
+
+.dsv-popover-meta {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.dsv-popover-name {
+	font-size: 0.84em;
+	font-weight: 600;
+	color: var(--text-normal);
+	line-height: 1.25;
+}
+
+.dsv-popover-desc {
+	font-size: 0.71em;
+	color: var(--text-muted);
+	line-height: 1.35;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+
+.dsv-popover-sep {
+	height: 1px;
+	background: var(--background-modifier-border);
+	margin: 2px 0;
+}
+
+.dsv-popover-actions {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+
+.dsv-popover-act {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	min-height: 36px;
+	padding: 6px 10px;
+	border-radius: 10px;
+	border: 1px solid transparent;
+	background: transparent;
+	color: var(--text-normal);
+	font-size: 0.82em;
+	justify-content: flex-start;
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.dsv-popover-act:hover {
+	background: var(--background-modifier-hover);
+}
+
+.dsv-popover-act.is-accent {
+	background: rgba(var(--interactive-accent-rgb), 0.1);
+	border-color: rgba(var(--interactive-accent-rgb), 0.34);
+	color: var(--interactive-accent);
+	font-weight: 600;
+}
+
+/* —— SAG2 本地 0-Token 预检抽屉 —— */
+.dsv-sag-drawer {
+	display: none;
+	flex-direction: column;
+	gap: 8px;
+	padding: 10px 12px;
+	border-radius: 14px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+}
+
+.dsv-sag-drawer.is-open {
+	display: flex;
+}
+
+.dsv-sag-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.dsv-sag-meta {
+	font-size: 0.75em;
+	color: var(--text-muted);
+	line-height: 1.45;
+}
+
+.dsv-sag-search-row {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+}
+
+.dsv-sag-input {
+	flex: 1 1 auto;
+	min-height: 34px;
+	padding: 5px 10px;
+	border-radius: 9px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 0.82em;
+}
+
+.dsv-sag-mini-btn {
+	flex: 0 0 auto;
+	min-height: 30px;
+	padding: 4px 10px;
+	border-radius: 999px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 0.76em;
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.dsv-sag-mini-btn.is-accent {
+	border-color: rgba(46, 111, 120, 0.45);
+	background: rgba(46, 111, 120, 0.12);
+	color: #2e6f78;
+	font-weight: 600;
+}
+
+.theme-dark .dsv-sag-mini-btn.is-accent {
+	color: #68bec9;
+	border-color: rgba(104, 190, 201, 0.45);
+}
+
+.dsv-sag-results {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.dsv-sag-results:empty {
+	display: none;
+}
+
+.dsv-sag-stat {
+	font-size: 0.73em;
+	color: var(--interactive-accent);
+	font-variant-numeric: tabular-nums;
+}
+
+.dsv-sag-empty {
+	font-size: 0.78em;
+	color: var(--text-faint);
+}
+
+.dsv-sag-hit {
+	padding: 8px 10px;
+	border-radius: 10px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+
+.dsv-sag-hit-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+}
+
+.dsv-sag-hit-title {
+	font-size: 0.8em;
+	font-weight: 600;
+	color: var(--text-normal);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.dsv-sag-hit-excerpt {
+	font-size: 0.75em;
+	color: var(--text-muted);
+	line-height: 1.5;
+}
+
+/* —— 空态「学习资料 AI 分析」智能区（消除下方大留白） —— */
+.dsv-home-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+.dsv-home-panel.is-hidden {
+	display: none;
+}
+
+.dsv-hero-card {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	width: 100%;
+	padding: 13px 14px;
+	border-radius: 15px;
+	border: 1px solid rgba(var(--interactive-accent-rgb), 0.34);
+	background: linear-gradient(135deg, rgba(var(--interactive-accent-rgb), 0.1), var(--background-secondary));
+	text-align: left;
+	cursor: pointer;
+	box-shadow: none;
+	height: auto;
+}
+
+.dsv-hero-ico {
+	width: 40px;
+	height: 40px;
+	flex: 0 0 40px;
+	border-radius: 12px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--interactive-accent);
+}
+
+.dsv-hero-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.dsv-hero-title {
+	font-size: 0.91em;
+	font-weight: 650;
+	color: var(--text-normal);
+}
+
+.dsv-hero-sub {
+	font-size: 0.76em;
+	color: var(--text-muted);
+	line-height: 1.4;
+}
+
+.dsv-hero-arrow {
+	font-size: 1em;
+	color: var(--interactive-accent);
+	font-weight: 600;
+}
+
+.dsv-tile-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 8px;
+}
+
+.dsv-tile {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 11px 12px;
+	border-radius: 13px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	text-align: left;
+	box-shadow: none;
+	cursor: pointer;
+	height: auto;
+}
+
+.dsv-tile:hover {
+	border-color: rgba(var(--interactive-accent-rgb), 0.42);
+}
+
+.dsv-tile-ico {
+	width: 34px;
+	height: 34px;
+	flex: 0 0 34px;
+	border-radius: 10px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-normal);
+}
+
+.dsv-tile-meta {
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 1px;
+}
+
+.dsv-tile-title {
+	font-size: 0.84em;
+	font-weight: 600;
+	color: var(--text-normal);
+}
+
+.dsv-tile-sub {
+	font-size: 0.72em;
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.dsv-ico-svg {
+	display: block;
+	flex: 0 0 auto;
+}
+
+/* —— 资料工作台：底部 AI 分析建议卡 & NotebookLM 溯源问答 —— */
+.dsv-st-ai-card {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 13px 14px;
+	border-radius: var(--dsv-st-radius);
+	border: 1px solid var(--dsv-st-accent-line);
+	background: linear-gradient(135deg, var(--dsv-st-accent-soft), var(--dsv-st-card-bg));
+}
+
+.dsv-st-ai-head {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+}
+
+.dsv-st-ai-ico {
+	width: 34px;
+	height: 34px;
+	flex: 0 0 34px;
+	border-radius: 10px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--dsv-st-accent);
+}
+
+.dsv-st-ai-titlebox {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+
+.dsv-st-ai-title {
+	font-size: 0.88em;
+	font-weight: 650;
+	color: var(--text-normal);
+}
+
+.dsv-st-ai-desc {
+	font-size: 0.77em;
+	color: var(--text-muted);
+	line-height: 1.48;
+}
+
+.dsv-st-ai-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 7px;
+}
+
+.dsv-qa-overview {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding: 8px 11px;
+	border-radius: 12px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--dsv-st-surface);
+	font-size: 0.78em;
+}
+
+.dsv-qa-ov-left {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	flex-wrap: wrap;
+}
+
+.dsv-qa-ov-badge {
+	color: var(--text-muted);
+	font-weight: 500;
+}
+
+.dsv-qa-ov-sag {
+	padding: 2px 8px;
+	border-radius: 999px;
+	background: var(--dsv-st-teal-soft);
+	color: var(--dsv-st-teal);
+	font-weight: 600;
+	font-size: 0.92em;
+}
+
+.dsv-qa-sag-toggle {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	cursor: pointer;
+	color: var(--text-normal);
+	font-weight: 500;
+}
+
+.dsv-qa-qbubble {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding: 9px 12px;
+	border-radius: 12px;
+	background: var(--dsv-st-surface);
+	border: 1px solid var(--background-modifier-border);
+	font-size: 0.84em;
+	color: var(--text-normal);
+	line-height: 1.5;
+}
+
+.dsv-qa-qtag {
+	padding: 1px 7px;
+	border-radius: 999px;
+	background: var(--dsv-st-accent-soft);
+	color: var(--dsv-st-accent-ink);
+	font-size: 0.82em;
+	font-weight: 600;
+}
+
+.dsv-qa-sag-tag {
+	margin-left: auto;
+	padding: 1px 8px;
+	border-radius: 999px;
+	background: var(--dsv-st-teal-soft);
+	color: var(--dsv-st-teal);
+	font-size: 0.8em;
+	font-weight: 600;
+}
+
+.dsv-qa-prev {
+	padding: 8px 11px;
+	border-radius: 10px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--dsv-st-surface);
+	font-size: 0.78em;
+}
+
+.dsv-qa-prev summary {
+	cursor: pointer;
+	color: var(--text-muted);
+	font-weight: 500;
+}
+
+.dsv-qa-prev-item {
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.dsv-qa-prev-q {
+	font-weight: 600;
+	color: var(--text-normal);
+	margin-bottom: 3px;
+}
+
+.dsv-qa-prev-a {
+	color: var(--text-muted);
+	line-height: 1.5;
+}
+
+.dsv-nb-cite-head {
+	font-size: 0.76em;
+	font-weight: 600;
+	color: var(--text-muted);
+	margin-bottom: 6px;
+}
+
+.dsv-nb-cite-pills {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.dsv-cite-pill {
+	min-height: 28px;
+	padding: 3px 10px;
+	border-radius: 999px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 0.76em;
+	font-weight: 500;
+	box-shadow: none;
+	cursor: pointer;
+}
+
+.dsv-cite-pill.is-active,
+.dsv-cite-pill:hover {
+	border-color: var(--dsv-st-accent);
+	background: var(--dsv-st-accent-soft);
+	color: var(--dsv-st-accent-ink);
+}
+
+.dsv-nb-cite-drawer {
+	margin-top: 8px;
+	padding: 10px 12px;
+	border-radius: 10px;
+	border: 1px solid var(--dsv-st-accent-line);
+	background: var(--background-primary);
+	animation: dsv-fade 140ms ease-out both;
+}
+
+.dsv-nb-cite-drawer.is-empty {
+	display: none;
+}
+
+.dsv-nb-cite-loc {
+	font-size: 0.78em;
+	font-weight: 600;
+	color: var(--dsv-st-accent-ink);
+	margin-bottom: 4px;
+}
+
+.dsv-qa-followups {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+/* —— 自定义技能构建弹窗表单 —— */
+.dsv-ai-builder-box {
+	padding: 12px;
+	border-radius: 12px;
+	border: 1px solid rgba(var(--interactive-accent-rgb), 0.34);
+	background: rgba(var(--interactive-accent-rgb), 0.06);
+	margin-bottom: 12px;
+}
+
+.dsv-ai-builder-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin-top: 8px;
+}
+
+.dsv-ai-web-check {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 0.8em;
+	color: var(--text-muted);
+	cursor: pointer;
+}
+
+.dsv-form-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 10px;
+}
+
+.dsv-form-input {
+	width: 100%;
+	min-height: 36px;
+	margin-top: 4px;
+	padding: 6px 10px;
+	border-radius: 8px;
+	border: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-size: 0.86em;
+}
+
+.dsv-mt-sm {
+	margin-top: 10px;
+}

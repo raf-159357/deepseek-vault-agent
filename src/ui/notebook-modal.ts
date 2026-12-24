@@ -11,10 +11,18 @@ import { applyOps } from "../vault-tools";
 import { readUrl } from "../web";
 import type { BackgroundJob } from "../jobs/job-manager";
 import { WholePptModal } from "./whole-ppt-modal";
+import { appendPluginIcon, type PluginIconKey } from "./icons";
+import { applyModalAtmosphere, mountSheetGrabber } from "./tactile";
 
 type NotebookResult = Awaited<ReturnType<typeof runNotebook>> | Awaited<ReturnType<typeof runNotebookRetrieval>>;
 type StudioTab = "deck" | "qa" | "studio";
-type IconKey = "study-guide" | "briefing" | "faq" | "timeline" | "mind-map" | "quiz-cards" | "ppt" | "note" | "doi";
+
+interface QaTurn {
+	question: string;
+	result: NotebookResult;
+	sag2Added: number;
+	sag2SavedChars: number;
+}
 
 interface PptEntry {
 	id: string;
@@ -36,6 +44,8 @@ interface StudioState {
 	files: PptEntry[];
 	pdfs: PdfEntry[];
 	result: NotebookResult | null;
+	qaHistory: QaTurn[];
+	sag2Linkage: boolean;
 	activeTab: StudioTab;
 	activeAction: StudioAction;
 	question: string;
@@ -62,6 +72,8 @@ function session(plugin: DeepSeekVoicePlugin): StudioState {
 			files: [],
 			pdfs: [],
 			result: null,
+			qaHistory: [],
+			sag2Linkage: plugin.settings.sag2Enabled !== false,
 			activeTab: "deck",
 			activeAction: "study-guide",
 			question: "",
@@ -112,100 +124,7 @@ function detectFileKind(name: string, mime: string, bytes: Uint8Array): "pptx" |
 	return null;
 }
 
-/** 定制单色线稿 SVG 图标（纯 DOM 构建，无 innerHTML，在节点单测桩环境下自动安全降级） */
-function appendCraftIcon(parent: HTMLElement, key: IconKey, cls = "dsv-st-svg"): void {
-	if (typeof (parent as unknown as { createSvg?: unknown }).createSvg !== "function") return;
-	const svg = parent.createSvg("svg", {
-		cls,
-		attr: {
-			width: "24",
-			height: "24",
-			viewBox: "0 0 24 24",
-			fill: "none",
-			stroke: "currentColor",
-			"stroke-width": "1.6",
-			"stroke-linecap": "round",
-			"stroke-linejoin": "round",
-		},
-	});
-	const path = (d: string) => svg.createSvg("path", { attr: { d } });
-	const circle = (cx: string, cy: string, r: string, fill = false) =>
-		svg.createSvg("circle", { attr: fill ? { cx, cy, r, fill: "currentColor", stroke: "none" } : { cx, cy, r } });
-	const rect = (x: string, y: string, width: string, height: string, rx: string) =>
-		svg.createSvg("rect", { attr: { x, y, width, height, rx } });
-
-	if (key === "study-guide") {
-		path("M12 6.5C10.1 5.1 7.3 4.6 4.1 5.1A1.4 1.4 0 0 0 3 6.5v11.6a1.2 1.2 0 0 0 1.4 1.2c2.9-.4 5.5.1 7.6 1.4");
-		path("M12 6.5c1.9-1.4 4.7-1.9 7.9-1.4A1.4 1.4 0 0 1 21 6.5v11.6a1.2 1.2 0 0 1-1.4 1.2c-2.9-.4-5.5.1-7.6 1.4");
-		path("M12 6.5v14.2");
-		path("M6.1 10.3h3.2");
-		path("M6.1 13.7h2.7");
-		path("M15.1 5.6v6.8l1.6-1.3 1.6 1.3V5.2");
-	} else if (key === "briefing") {
-		path("M6.8 3h7.4L19 7.8v11.4a1.8 1.8 0 0 1-1.8 1.8H6.8A1.8 1.8 0 0 1 5 19.2V4.8A1.8 1.8 0 0 1 6.8 3Z");
-		path("M14.2 3v4.8H19");
-		rect("8", "9.8", "8", "3.2", "1");
-		path("M8 15.8h8");
-		path("M8 18.4h4.8");
-	} else if (key === "faq") {
-		path("M5.4 4h11.2A2.4 2.4 0 0 1 19 6.4v6.4a2.4 2.4 0 0 1-2.4 2.4H9.4L5.6 18.4v-3.2h-.2A2.4 2.4 0 0 1 3 12.8V6.4A2.4 2.4 0 0 1 5.4 4Z");
-		path("M19 10.2h.4a1.8 1.8 0 0 1 1.8 1.8v4.6a1.8 1.8 0 0 1-1.8 1.8h-.6v2.3l-2.6-2.3H12");
-		path("M9.4 8.3a1.75 1.75 0 1 1 2.75 1.45c-.62.42-1.15.8-1.15 1.55");
-		circle("11", "13.2", "0.65", true);
-	} else if (key === "timeline") {
-		circle("12", "5.2", "2.1");
-		circle("12", "12", "2.1");
-		circle("12", "12", "0.65", true);
-		circle("12", "18.8", "2.1");
-		path("M12 7.3v2.6");
-		path("M12 14.1v2.6");
-		path("M14.1 5.2h6.4");
-		path("M16.2 7.8h3.4");
-		path("M9.9 12H3.5");
-		path("M4.4 14.6h3.4");
-		path("M14.1 18.8h6.4");
-	} else if (key === "mind-map") {
-		circle("12", "12", "2.6");
-		circle("5.2", "5.6", "1.9");
-		circle("18.8", "5.6", "1.9");
-		circle("5.2", "18.4", "1.9");
-		circle("18.8", "18.4", "1.9");
-		path("M9.9 10.3C8.5 9.2 7.6 8.3 6.6 7.1");
-		path("M14.1 10.3c1.4-1.1 2.3-2 3.3-3.2");
-		path("M9.9 13.7c-1.4 1.1-2.3 2-3.3 3.2");
-		path("M14.1 13.7c1.4 1.1 2.3 2 3.3 3.2");
-	} else if (key === "quiz-cards") {
-		path("M16.6 8.6V4.8A1.8 1.8 0 0 0 14.8 3H5.8A1.8 1.8 0 0 0 4 4.8v14.4A1.8 1.8 0 0 0 5.8 21h9a1.8 1.8 0 0 0 1.8-1.4");
-		path("M6.9 8.2l1.2 1.2 2.3-2.4");
-		path("M12.1 8.4h2.1");
-		circle("8.1", "13.2", "1");
-		path("M11 13.2h2.2");
-		path("M7.1 17.2h3.6");
-		path("M18.6 10.6a1.45 1.45 0 0 1 2.05 2.05l-5.6 5.6-2.65.6.6-2.65 5.6-5.6Z");
-	} else if (key === "ppt") {
-		path("M3 4.5h18");
-		path("M4.6 4.5h14.8v10.7a1.8 1.8 0 0 1-1.8 1.8H6.4a1.8 1.8 0 0 1-1.8-1.8V4.5Z");
-		path("M12 17v3.6");
-		path("M8.8 20.6h6.4");
-		path("M8.2 13.8v-2.2");
-		path("M12 13.8v-3.8");
-		path("M15.8 13.8V8.4");
-	} else if (key === "doi") {
-		path("M10.7 13.3a3.5 3.5 0 0 0 4.95 0l2.6-2.6a3.5 3.5 0 0 0-4.95-4.95l-1.45 1.45");
-		path("M13.3 10.7a3.5 3.5 0 0 0-4.95 0l-2.6 2.6a3.5 3.5 0 0 0 4.95 4.95l1.45-1.45");
-		path("M6.2 3.4v4.4");
-		path("M4 5.6h4.4");
-	} else {
-		path("M6.8 3h7.4L19 7.8v11.4a1.8 1.8 0 0 1-1.8 1.8H6.8A1.8 1.8 0 0 1 5 19.2V4.8A1.8 1.8 0 0 1 6.8 3Z");
-		path("M14.2 3v4.8H19");
-		path("M8.2 7.8h3.4");
-		path("M8.2 11.4h7.6");
-		path("M8.2 14.6h6.4");
-		path("M8.2 17.8h3.8");
-	}
-}
-
-const STUDIO_CARDS: { action: Exclude<StudioAction, "chat">; label: string; icon: IconKey }[] = [
+const STUDIO_CARDS: { action: Exclude<StudioAction, "chat">; label: string; icon: PluginIconKey }[] = [
 	{ action: "study-guide", label: "学习指南", icon: "study-guide" },
 	{ action: "briefing", label: "简报文档", icon: "briefing" },
 	{ action: "faq", label: "常见问题", icon: "faq" },
@@ -219,6 +138,13 @@ const QA_CHIPS: { label: string; prompt: string }[] = [
 	{ label: "提炼高频考点", prompt: "请梳理这批资料中最核心的高频考点、易混概念对比与记忆口诀，并标明来源编号。" },
 	{ label: "整理复习笔记", prompt: "请把这些资料整合成一篇结构清晰、带层级标题和重点加粗的 Obsidian 复习笔记，并标明出处。" },
 	{ label: "跨来源对比", prompt: "请对比多份资料的核心观点、数据差异与互补结论，并用表格汇总。" },
+	{ label: "串联全库关联", prompt: "请结合 SAG2 召回的库内相关笔记，找出这批资料与我已有知识的联系与缺口，并标出来源编号。" },
+];
+
+const QA_FOLLOWUPS: { label: string; prompt: string }[] = [
+	{ label: "深挖易错细节", prompt: "基于以上回答，进一步挑出最容易混淆或考场上最常丢分的 3 个细节，逐条对比说明并标明来源。" },
+	{ label: "出 5 道自测题", prompt: "围绕刚刚讨论的重点，结合资料出 5 道检验理解深度的自测题，附精简答案与出处。" },
+	{ label: "补全知识关联", prompt: "结合资料与库内相关笔记，把以上概念串成一条因果/逻辑链条。" },
 ];
 
 /** Source and answer state stays in memory while the plugin remains loaded. */
@@ -232,6 +158,8 @@ export class NotebookModal extends Modal {
 	private webBarEl!: HTMLElement;
 	private webOpen = false;
 	private sourceEl!: HTMLElement;
+	private deckAiCardEl!: HTMLElement;
+	private qaOverviewEl!: HTMLElement;
 	private jobEl!: HTMLElement;
 	private statusEl!: HTMLElement;
 	private resultHostEl!: HTMLElement;
@@ -242,52 +170,69 @@ export class NotebookModal extends Modal {
 	private vaultSelect!: HTMLSelectElement;
 	private studioCardEls = new Map<StudioAction, HTMLButtonElement>();
 	private jobUnsubscribe: (() => void) | null = null;
+	private atmosphereCleanup: (() => void) | null = null;
 	private renderComponent: Component | null = null;
 	private latestJobs: ReadonlyArray<Readonly<BackgroundJob>> = [];
 	private readonly update = (): void => {
 		this.renderMeta();
 		this.renderTabs();
 		this.renderSources();
+		this.renderDeckAiCard();
+		this.renderQaOverview();
 		this.renderStatusAndResult();
 		this.renderJobs(this.latestJobs);
 	};
 
-	constructor(app: App, private readonly plugin: DeepSeekVoicePlugin, private readonly initialFile: TFile | null = null) {
+	constructor(
+		app: App,
+		private readonly plugin: DeepSeekVoicePlugin,
+		private readonly initialFile: TFile | null = null,
+		initialTab?: StudioTab
+	) {
 		super(app);
 		this.state = session(plugin);
+		if (initialTab) this.state.activeTab = initialTab;
 	}
 
 	onOpen(): void {
 		this.modalEl.addClass("dsv-studio-modal");
+		this.atmosphereCleanup = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
 		const root = this.contentEl;
 		root.empty();
 		root.addClass("dsv-st-root");
 
+		// 0. 顶部安全区下拉手柄与防误触关闭键
+		mountSheetGrabber(root, this.modalEl, () => this.close(), {
+			showSafeClose: this.plugin.settings.uiClosePlacement === "safe-top",
+			closeTitle: "关闭",
+		});
+
 		// 1. Editorial Header
 		const head = root.createDiv({ cls: "dsv-st-head" });
 		const titleWrap = head.createDiv({ cls: "dsv-st-title-wrap" });
-		titleWrap.createEl("h2", { text: "资料工作台" });
-		this.subtitleEl = titleWrap.createDiv({ cls: "dsv-st-sub", text: "拖入 PDF / PPTX / 笔记开始" });
-		const wholePpt = head.createEl("button", { cls: "dsv-st-whole-btn", text: "整套 PPT 一键交给 DeepSeek" });
+		titleWrap.createEl("h2", { text: "学习资料 AI 分析" });
+		this.subtitleEl = titleWrap.createDiv({ cls: "dsv-st-sub", text: "拖入 PDF / PPTX / 笔记，或开启 SAG2 全库溯源问答" });
+		const wholePpt = head.createEl("button", { cls: "dsv-st-whole-btn dsv-tactile", text: "整套 PPT 一键交给 DeepSeek" });
 		wholePpt.addEventListener("click", () => {
 			const whole = new WholePptModal(this.app, this.plugin);
 			whole.open();
 			this.plugin.revealModal?.(whole);
 		});
 
-		// 2. Segmented Tabs (Matches video: 资料袋 | 溯源问答 | Studio)
+		// 2. Segmented Tabs (智能资料袋 | 溯源问答 | Studio)
 		const tabs = root.createDiv({ cls: "dsv-st-tabs" });
 		this.tabBtns.clear();
 		const tabDefs: [StudioTab, string][] = [
-			["deck", "资料袋"],
+			["deck", "智能资料袋"],
 			["qa", "溯源问答"],
 			["studio", "Studio"],
 		];
 		for (const [id, label] of tabDefs) {
-			const btn = tabs.createEl("button", { cls: "dsv-st-tab", text: label });
+			const btn = tabs.createEl("button", { cls: "dsv-st-tab dsv-tactile", text: label });
 			btn.addEventListener("click", () => {
 				this.state.activeTab = id;
 				this.renderTabs();
+				this.renderStatusAndResult();
 			});
 			this.tabBtns.set(id, btn);
 		}
@@ -322,6 +267,8 @@ export class NotebookModal extends Modal {
 	}
 
 	onClose(): void {
+		this.atmosphereCleanup?.();
+		this.atmosphereCleanup = null;
 		this.state.listeners.delete(this.update);
 		this.jobUnsubscribe?.();
 		this.jobUnsubscribe = null;
@@ -363,14 +310,78 @@ export class NotebookModal extends Modal {
 		// Grouped Source Deck list
 		this.sourceEl = parent.createDiv({ cls: "dsv-st-deck" });
 
+		// Bottom AI Analysis suggestion card (fills blank space with actionable intelligence)
+		this.deckAiCardEl = parent.createDiv({ cls: "dsv-st-ai-card" });
+
 		// Background Jobs section
 		this.jobEl = parent.createDiv({ cls: "dsv-st-jobs" });
 	}
 
+	private renderDeckAiCard(): void {
+		if (!this.deckAiCardEl) return;
+		this.deckAiCardEl.empty();
+		const { count, chars } = this.countLogicalItems();
+		const sagStats = this.plugin.sag2?.stats();
+		const pack = this.plugin.settings.uiIconPack;
+
+		const head = this.deckAiCardEl.createDiv({ cls: "dsv-st-ai-head" });
+		const ico = head.createDiv({ cls: "dsv-st-ai-ico" });
+		appendPluginIcon(ico, "sparkles", pack, "dsv-ico-svg", 17);
+		const titleBox = head.createDiv({ cls: "dsv-st-ai-titlebox" });
+		titleBox.createDiv({
+			cls: "dsv-st-ai-title",
+			text: count > 0 ? "智能资料 AI 分析建议" : "AI 学习资料分析已就绪",
+		});
+		titleBox.createDiv({
+			cls: "dsv-st-ai-desc",
+			text:
+				count > 0
+					? `已就绪 ${count} 份资料（约 ${chars.toLocaleString()} 字）${sagStats?.noteCount ? ` + SAG2 索引 ${sagStats.noteCount} 篇库内笔记` : ""}，点下方直接出片或溯源提问。`
+					: sagStats?.noteCount
+						? `本地 SAG2 已预索引 ${sagStats.noteCount} 篇笔记，无需手动添加也能直接去「溯源问答」跨笔记提问！`
+						: "支持 PDF 扫描试题识图、整套 PPT 后台拆解与 NotebookLM 风格溯源问答。",
+		});
+
+		const acts = this.deckAiCardEl.createDiv({ cls: "dsv-st-ai-acts" });
+		if (count === 0) {
+			const goQa = acts.createEl("button", { cls: "dsv-st-primary-btn is-sm dsv-tactile", text: "直接 SAG2 全库溯源问答" });
+			goQa.addEventListener("click", () => {
+				this.state.sag2Linkage = true;
+				this.state.activeTab = "qa";
+				notify(this.state);
+			});
+			const addCur = acts.createEl("button", { cls: "dsv-st-pill-btn dsv-tactile", text: "导入当前笔记开始分析" });
+			addCur.addEventListener("click", () => void this.addCurrent());
+		} else {
+			const toQa = acts.createEl("button", { cls: "dsv-st-primary-btn is-sm dsv-tactile", text: "进入溯源问答" });
+			toQa.addEventListener("click", () => {
+				this.state.activeTab = "qa";
+				notify(this.state);
+			});
+			const toGuide = acts.createEl("button", { cls: "dsv-st-pill-btn is-accent dsv-tactile", text: "一键生成学习指南" });
+			toGuide.addEventListener("click", () => {
+				this.state.activeTab = "studio";
+				this.state.activeAction = "study-guide";
+				notify(this.state);
+				void this.generate("study-guide");
+			});
+			const toMap = acts.createEl("button", { cls: "dsv-st-pill-btn dsv-tactile", text: "生成思维导图" });
+			toMap.addEventListener("click", () => {
+				this.state.activeTab = "studio";
+				this.state.activeAction = "mind-map";
+				notify(this.state);
+				void this.generate("mind-map");
+			});
+		}
+	}
+
 	private buildQaPane(parent: HTMLElement): void {
+		// NotebookLM 风格顶部来源概览 + SAG2 全库联动开关
+		this.qaOverviewEl = parent.createDiv({ cls: "dsv-qa-overview" });
+
 		const chips = parent.createDiv({ cls: "dsv-st-chips" });
 		for (const item of QA_CHIPS) {
-			const chip = chips.createEl("button", { cls: "dsv-st-chip", text: item.label });
+			const chip = chips.createEl("button", { cls: "dsv-st-chip dsv-tactile", text: item.label });
 			chip.addEventListener("click", () => {
 				this.state.question = item.prompt;
 				this.questionEl.value = item.prompt;
@@ -380,27 +391,61 @@ export class NotebookModal extends Modal {
 
 		const card = parent.createDiv({ cls: "dsv-st-composer" });
 		this.questionEl = card.createEl("textarea", { cls: "dsv-studio-question" });
-		this.questionEl.placeholder = "向资料袋提问，或输入「把这套试题逐题解答并附解析整理成笔记」…";
+		this.questionEl.placeholder = "向资料袋或全库 SAG2 提问，回答自动带可点击的 [1] [2] 原文溯源胶囊…";
 		this.questionEl.rows = 3;
 		this.questionEl.value = this.state.question;
 		this.questionEl.addEventListener("input", () => {
 			this.state.question = this.questionEl.value;
 		});
+		this.questionEl.addEventListener("keydown", (evt: KeyboardEvent) => {
+			if (evt.key === "Enter" && (evt.metaKey || evt.ctrlKey)) {
+				evt.preventDefault();
+				void this.generate("chat");
+			}
+		});
 
 		const bar = card.createDiv({ cls: "dsv-st-composer-bar" });
 		this.buildModelSelector(bar);
-		const askBtn = bar.createEl("button", { cls: "dsv-st-primary-btn", text: "发送提问" });
+		const askBtn = bar.createEl("button", { cls: "dsv-st-primary-btn dsv-tactile", text: "发送提问" });
 		askBtn.addEventListener("click", () => void this.generate("chat"));
 	}
 
+	private renderQaOverview(): void {
+		if (!this.qaOverviewEl) return;
+		this.qaOverviewEl.empty();
+		const { count, chars } = this.countLogicalItems();
+		const sagStats = this.plugin.sag2?.stats();
+
+		const left = this.qaOverviewEl.createDiv({ cls: "dsv-qa-ov-left" });
+		left.createSpan({
+			cls: "dsv-qa-ov-badge",
+			text: count > 0 ? `资料袋 ${count} 份 · ${chars.toLocaleString()} 字` : "资料袋 0 份",
+		});
+		if (sagStats?.noteCount) {
+			left.createSpan({
+				cls: "dsv-qa-ov-sag",
+				text: `SAG2 库索引 ${sagStats.noteCount} 篇`,
+			});
+		}
+
+		const right = this.qaOverviewEl.createEl("label", { cls: "dsv-qa-sag-toggle" });
+		const cb = right.createEl("input", { type: "checkbox" });
+		cb.checked = this.state.sag2Linkage;
+		cb.addEventListener("change", () => {
+			this.state.sag2Linkage = cb.checked;
+		});
+		right.createSpan({ text: "SAG2 全库联动" });
+	}
+
 	private buildStudioPane(parent: HTMLElement): void {
+		const pack = this.plugin.settings.uiIconPack;
 		const grid = parent.createDiv({ cls: "dsv-st-grid" });
 		this.studioCardEls.clear();
 		for (const item of STUDIO_CARDS) {
-			const card = grid.createEl("button", { cls: "dsv-st-card" });
+			const card = grid.createEl("button", { cls: "dsv-st-card dsv-tactile" });
 			if (this.state.activeAction === item.action) card.addClass("is-active");
 			const iconBox = card.createDiv({ cls: "dsv-st-card-icon" });
-			appendCraftIcon(iconBox, item.icon);
+			appendPluginIcon(iconBox, item.icon, pack, "dsv-st-svg", 22);
 			card.createDiv({ cls: "dsv-st-card-label", text: item.label });
 			card.addEventListener("click", () => {
 				this.state.activeAction = item.action;
@@ -480,13 +525,18 @@ export class NotebookModal extends Modal {
 
 	private renderMeta(): void {
 		const { count, chars } = this.countLogicalItems();
+		const sagStats = this.plugin.sag2?.stats();
 		if (count === 0) {
-			this.subtitleEl.setText("拖入 PDF / PPTX / 笔记开始");
+			this.subtitleEl.setText(
+				sagStats?.noteCount
+					? `拖入 PDF / PPTX / 笔记，或直连 SAG2 已索引的 ${sagStats.noteCount} 篇笔记`
+					: "拖入 PDF / PPTX / 笔记开始"
+			);
 		} else {
 			this.subtitleEl.setText(`${count} 份资料 · 已就绪约 ${chars.toLocaleString()} 字`);
 		}
 		const deckBtn = this.tabBtns.get("deck");
-		if (deckBtn) deckBtn.setText(count > 0 ? `资料袋 (${count})` : "资料袋");
+		if (deckBtn) deckBtn.setText(count > 0 ? `智能资料袋 (${count})` : "智能资料袋");
 	}
 
 	private renderTabs(): void {
@@ -773,7 +823,7 @@ export class NotebookModal extends Modal {
 				this.renderMeta();
 			});
 			const ico = top.createDiv({ cls: "dsv-st-source-ico is-ppt" });
-			appendCraftIcon(ico, "ppt");
+			appendPluginIcon(ico, "ppt", this.plugin.settings.uiIconPack, "dsv-st-svg", 19);
 			const meta = top.createDiv({ cls: "dsv-st-source-meta" });
 			meta.createDiv({ cls: "dsv-st-source-title", text: ppt.name });
 			meta.createDiv({
@@ -812,7 +862,7 @@ export class NotebookModal extends Modal {
 				this.renderMeta();
 			});
 			const ico = top.createDiv({ cls: "dsv-st-source-ico is-pdf" });
-			appendCraftIcon(ico, "note");
+			appendPluginIcon(ico, "pdf", this.plugin.settings.uiIconPack, "dsv-st-svg", 19);
 			const meta = top.createDiv({ cls: "dsv-st-source-meta" });
 			meta.createDiv({ cls: "dsv-st-source-title", text: pdf.name });
 			meta.createDiv({
@@ -864,7 +914,7 @@ export class NotebookModal extends Modal {
 			});
 			const isWeb = source.id.startsWith("web:");
 			const ico = top.createDiv({ cls: `dsv-st-source-ico ${isWeb ? "is-doi" : "is-note"}` });
-			appendCraftIcon(ico, isWeb ? "doi" : "note");
+			appendPluginIcon(ico, isWeb ? "doi" : "note", this.plugin.settings.uiIconPack, "dsv-st-svg", 19);
 			const meta = top.createDiv({ cls: "dsv-st-source-meta" });
 			meta.createDiv({ cls: "dsv-st-source-title", text: source.title });
 			meta.createDiv({
@@ -1007,14 +1057,44 @@ export class NotebookModal extends Modal {
 
 		// 检查是否超过 4 万字且资料袋里有 PPT：自动引导/触发后台分片，绝不死卡报错
 		const snapshotSources = this.state.sources.map((s) => ({ ...s }));
+		let sag2Added = 0;
+		let sag2SavedChars = 0;
+		// NotebookLM 风格溯源问答：勾选「SAG2 全库联动」时，0 Token 自动补入库内最相关去重章节
+		if (action === "chat" && this.state.sag2Linkage && this.plugin.settings.sag2Enabled && this.plugin.sag2 && question) {
+			try {
+				const sagOut = await this.plugin.sag2.search(question, {
+					limit: 4,
+					maxChars: Math.min(2200, this.plugin.settings.sag2MaxChars),
+					customVariantsRaw: this.plugin.settings.sag2CustomVariants,
+				});
+				const existingIds = new Set(snapshotSources.map((s) => s.id));
+				for (const hit of sagOut.hits) {
+					const sid = `sag2:${hit.id}`;
+					if (existingIds.has(sid) || existingIds.has(`vault:${hit.path}`)) continue;
+					existingIds.add(sid);
+					snapshotSources.push({
+						id: sid,
+						title: `[SAG2] ${hit.title}`,
+						location: `${hit.path} · ${hit.heading}`,
+						content: hit.excerpt,
+						enabled: true,
+					});
+					sag2Added += 1;
+				}
+				sag2SavedChars = sagOut.savedChars;
+			} catch {
+				/* SAG2 检索失败不阻断正常问答 */
+			}
+		}
+
 		const selectedLength = snapshotSources
 			.filter((s) => s.enabled !== false && s.content.trim())
 			.reduce((total, s) => total + s.content.length, 0);
 		if (selectedLength === 0) {
 			const hasPdf = this.state.pdfs.length > 0;
 			this.state.error = hasPdf
-				? "资料袋里的 PDF 尚未提取到文字（可能是扫描/图片版），请先回「资料袋」点「AI 识别全部扫描页」或「一键识别并解试题」。"
-				: "请先在「资料袋」中添加至少一份非空资料。";
+				? "资料袋里的 PDF 尚未提取到文字（可能是扫描/图片版），请先回「智能资料袋」点「AI 识别全部扫描页」或「一键识别并解试题」。"
+				: "请先在「智能资料袋」中添加资料，或开启「SAG2 全库联动」后直接提问。";
 			notify(this.state);
 			return;
 		}
@@ -1028,7 +1108,7 @@ export class NotebookModal extends Modal {
 
 		this.state.busy = true;
 		this.state.error = "";
-		this.state.info = "";
+		this.state.info = sag2Added > 0 ? `SAG2 本地 0 Token 补入 ${sag2Added} 段库内关联片段（免整篇读取约 ${sag2SavedChars.toLocaleString()} 字）…` : "";
 		this.state.result = null;
 		notify(this.state);
 		try {
@@ -1039,6 +1119,14 @@ export class NotebookModal extends Modal {
 			} else {
 				this.state.result = await runNotebook({ ...this.plugin.settings, model }, snapshotSources, action, question);
 				this.plugin.recordUsage(this.state.result.usage);
+			}
+			if (action === "chat" && this.state.result) {
+				this.state.qaHistory = this.state.qaHistory.concat({
+					question,
+					result: this.state.result,
+					sag2Added,
+					sag2SavedChars,
+				}).slice(-8);
 			}
 		} catch (error) {
 			this.state.error = message(error);
@@ -1081,6 +1169,29 @@ export class NotebookModal extends Modal {
 		if (!result) return;
 
 		const body = this.resultHostEl.createDiv({ cls: "dsv-st-result-body" });
+		if (this.state.activeTab === "qa" && this.state.qaHistory.length > 1) {
+			const prevBox = body.createEl("details", { cls: "dsv-qa-prev" });
+			prevBox.createEl("summary", { text: `查看更早的 ${this.state.qaHistory.length - 1} 轮溯源记录` });
+			for (const turn of this.state.qaHistory.slice(0, -1)) {
+				const item = prevBox.createDiv({ cls: "dsv-qa-prev-item" });
+				item.createDiv({ cls: "dsv-qa-prev-q", text: `Q: ${turn.question}` });
+				item.createDiv({ cls: "dsv-qa-prev-a", text: turn.result.text.slice(0, 260) + (turn.result.text.length > 260 ? "…" : "") });
+			}
+		}
+
+		const latestTurn = this.state.activeTab === "qa" ? this.state.qaHistory[this.state.qaHistory.length - 1] : null;
+		if (latestTurn && latestTurn.result === result) {
+			const qBubble = body.createDiv({ cls: "dsv-qa-qbubble" });
+			qBubble.createSpan({ cls: "dsv-qa-qtag", text: "你" });
+			qBubble.createSpan({ text: latestTurn.question });
+			if (latestTurn.sag2Added > 0) {
+				qBubble.createSpan({
+					cls: "dsv-qa-sag-tag",
+					text: `SAG2 +${latestTurn.sag2Added} 段`,
+				});
+			}
+		}
+
 		if (!result.complete) {
 			body.createDiv({ cls: "dsv-st-warn", text: `生成未确认完整结束（${result.finishReason}），内容可能截断。` });
 		}
@@ -1094,15 +1205,54 @@ export class NotebookModal extends Modal {
 		this.renderComponent = component;
 		void MarkdownRenderer.render(this.app, result.text, rendered, "", component).catch(() => rendered.setText(result.text));
 
-		// Clean citation block matching video screenshot
+		// NotebookLM 风格：可点击的 [1] [2] 溯源胶囊条 + 点击即展开原文摘录抽屉
 		if (result.citations.used.length) {
-			const citeBox = body.createDiv({ cls: "dsv-st-cites" });
+			const citeWrap = body.createDiv({ cls: "dsv-st-cites dsv-nb-cites" });
+			citeWrap.createDiv({ cls: "dsv-nb-cite-head", text: `引用来源（点编号展开原文摘录 · 共 ${result.citations.used.length} 处）` });
+			const pillRow = citeWrap.createDiv({ cls: "dsv-nb-cite-pills" });
+			const drawer = citeWrap.createDiv({ cls: "dsv-nb-cite-drawer is-empty" });
+			let activeNum: number | null = null;
+			const pillEls: HTMLButtonElement[] = [];
+
 			for (const ref of result.citations.used) {
-				const details = citeBox.createEl("details");
-				details.createEl("summary", { text: `[${ref.number}] ${ref.title}${ref.location ? ` · ${ref.location}` : ""}` });
-				for (const passage of ref.passages) {
-					details.createEl("pre", { text: passage.text });
-				}
+				const btn = pillRow.createEl("button", {
+					cls: "dsv-cite-pill dsv-tactile",
+					text: `[${ref.number}] ${ref.title}`,
+				});
+				pillEls.push(btn);
+				btn.addEventListener("click", () => {
+					if (activeNum === ref.number) {
+						activeNum = null;
+						drawer.empty();
+						drawer.addClass("is-empty");
+						for (const p of pillEls) p.removeClass("is-active");
+						return;
+					}
+					activeNum = ref.number;
+					for (const p of pillEls) p.toggleClass("is-active", p === btn);
+					drawer.empty();
+					drawer.removeClass("is-empty");
+					drawer.createDiv({
+						cls: "dsv-nb-cite-loc",
+						text: `[${ref.number}] ${ref.title}${ref.location ? ` · ${ref.location}` : ""}`,
+					});
+					for (const passage of ref.passages) {
+						drawer.createEl("pre", { text: passage.text.slice(0, 1200) });
+					}
+				});
+			}
+		}
+
+		// 溯源问答专属：NotebookLM 风格追问建议胶囊
+		if (this.state.activeTab === "qa") {
+			const followBar = body.createDiv({ cls: "dsv-qa-followups" });
+			for (const item of QA_FOLLOWUPS) {
+				const chip = followBar.createEl("button", { cls: "dsv-st-chip dsv-tactile", text: `↳ ${item.label}` });
+				chip.addEventListener("click", () => {
+					this.state.question = item.prompt;
+					if (this.questionEl) this.questionEl.value = item.prompt;
+					void this.generate("chat");
+				});
 			}
 		}
 

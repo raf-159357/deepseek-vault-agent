@@ -1,14 +1,21 @@
-import type { SkillMine } from "./skills";
+import type { CustomSkill, SkillMine } from "./skills";
 import type { AttachmentMode } from "./shot-save";
-import { App, PluginSettingTab, Setting, Notice } from "obsidian";
+import { App, PluginSettingTab, Setting, Notice, TFile, normalizePath } from "obsidian";
 import type DeepSeekVoicePlugin from "./main";
 import { chatCompletion } from "./deepseek";
-import { SKILLS } from "./skills";
+import { getAllSkills, SKILLS } from "./skills";
+import { CustomSkillBuilderModal } from "./ui/skill-editor";
 import { F, s, setLang, isEn } from "./i18n";
 import type { VoiceMode } from "./types";
 import { AGENT_STEP_LIMIT } from "./types";
 import { estimateCost, savedByCache } from "./usage";
 import { installEditorialSnippet } from "./snippet";
+
+export type UiIconPack = "lucide" | "phosphor";
+export type UiVibeTheme = "washi" | "komorebi" | "rain" | "caustics" | "fluid";
+export type UiLighting = "linear-top" | "apple-edge" | "none";
+export type UiSpringFeel = "crisp" | "jelly" | "magnetic" | "off";
+export type UiClosePlacement = "safe-top" | "footer-left" | "swipe-only";
 
 export interface DeepSeekVoiceSettings {
 	apiKey: string;
@@ -51,6 +58,21 @@ export interface DeepSeekVoiceSettings {
 	/** —— 0.8：技能包。currentSkillId 记住上次选的，skillMine 只存用户自己写的那部分 —— */
 	currentSkillId: string;
 	skillMine: Record<string, SkillMine>;
+	/** —— 1.1：用户自定义技能（支持手动填写或 DeepSeek 联网调研自动构建） —— */
+	customSkills: CustomSkill[];
+	/** —— 1.1：SAG2 本地仓库预处理、多跳 DPP 检索与 DeepSeek 缓存前缀优化 —— */
+	sag2Enabled: boolean;
+	sag2MaxChars: number;
+	sag2CustomVariants: string;
+	/** —— 1.1：外观、开源图标、自定义背景照片、纯代码光学背景、灯光与防误触 —— */
+	uiIconPack: UiIconPack;
+	uiVibeTheme: UiVibeTheme;
+	uiLighting: UiLighting;
+	uiBgImagePath: string;
+	uiBgOpacity: number;
+	uiBgBlur: number;
+	uiSpringFeel: UiSpringFeel;
+	uiClosePlacement: UiClosePlacement;
 }
 
 export interface CacheStats {
@@ -97,6 +119,18 @@ export const DEFAULT_SETTINGS: DeepSeekVoiceSettings = {
 	attachmentMode: "skill",
 	currentSkillId: "journal",
 	skillMine: {},
+	customSkills: [],
+	sag2Enabled: true,
+	sag2MaxChars: 2400,
+	sag2CustomVariants: "",
+	uiIconPack: "lucide",
+	uiVibeTheme: "washi",
+	uiLighting: "linear-top",
+	uiBgImagePath: "",
+	uiBgOpacity: 0.45,
+	uiBgBlur: 2,
+	uiSpringFeel: "crisp",
+	uiClosePlacement: "safe-top",
 };
 
 /** 老版本的数据里没有 cacheStats，补一个默认值，避免读 undefined */
@@ -114,6 +148,39 @@ export function normalizeSettings(data: Partial<DeepSeekVoiceSettings>): DeepSee
 	merged.fabWander = data.fabWander !== false;
 	merged.currentSkillId = typeof data.currentSkillId === "string" ? data.currentSkillId : "journal";
 	merged.skillMine = data.skillMine && typeof data.skillMine === "object" ? data.skillMine : {};
+	merged.customSkills = Array.isArray(data.customSkills) ? data.customSkills : [];
+	merged.sag2Enabled = data.sag2Enabled !== false;
+	merged.sag2MaxChars =
+		typeof data.sag2MaxChars === "number" && Number.isFinite(data.sag2MaxChars)
+			? Math.max(800, Math.min(8000, Math.floor(data.sag2MaxChars)))
+			: 2400;
+	merged.sag2CustomVariants = typeof data.sag2CustomVariants === "string" ? data.sag2CustomVariants : "";
+	merged.uiIconPack = data.uiIconPack === "phosphor" ? "phosphor" : "lucide";
+	merged.uiVibeTheme =
+		data.uiVibeTheme === "komorebi" ||
+		data.uiVibeTheme === "rain" ||
+		data.uiVibeTheme === "caustics" ||
+		data.uiVibeTheme === "fluid"
+			? data.uiVibeTheme
+			: "washi";
+	merged.uiLighting = data.uiLighting === "apple-edge" || data.uiLighting === "none" ? data.uiLighting : "linear-top";
+	merged.uiBgImagePath = typeof data.uiBgImagePath === "string" ? data.uiBgImagePath : "";
+	merged.uiBgOpacity =
+		typeof data.uiBgOpacity === "number" && Number.isFinite(data.uiBgOpacity)
+			? Math.max(0.1, Math.min(0.88, data.uiBgOpacity))
+			: 0.45;
+	merged.uiBgBlur =
+		typeof data.uiBgBlur === "number" && Number.isFinite(data.uiBgBlur)
+			? Math.max(0, Math.min(12, data.uiBgBlur))
+			: 2;
+	merged.uiSpringFeel =
+		data.uiSpringFeel === "jelly" || data.uiSpringFeel === "magnetic" || data.uiSpringFeel === "off"
+			? data.uiSpringFeel
+			: "crisp";
+	merged.uiClosePlacement =
+		data.uiClosePlacement === "footer-left" || data.uiClosePlacement === "swipe-only"
+			? data.uiClosePlacement
+			: "safe-top";
 	return merged;
 }
 
@@ -339,21 +406,32 @@ export class VoiceNotesSettingTab extends PluginSettingTab {
 		});
 
 		new Setting(containerEl)
-			.setName(isEn() ? "Function" : "功能")
+			.setName(isEn() ? "Function" : "默认学习与写作技能")
 			.setDesc(
 				isEn()
-					? "Which function runs by default: study breakdown, exam review, paper breakdown, journal, or thinking framework extraction."
-					: "默认用哪个功能跑：学习拆解 / 期末复习 / 文献拆解 / 手帐打卡 / 思维框架提取。切换后立刻生效，下次打开还是它。"
+					? "Default skill mode: Study, Exam Review, Paper Breakdown, Journal, Thinking Framework, or your custom skills."
+					: "可在学习拆解 / 期末复习 / 文献拆解 / 手帐打卡 / 思维框架提取或自定义技能间快速切换。"
 			)
 			.addDropdown((dd) => {
-				for (const sk of SKILLS) {
-					dd.addOption(sk.id, isEn() ? sk.id : `${sk.icon} · ${sk.name}`);
+				for (const sk of getAllSkills(this.plugin.settings.customSkills)) {
+					dd.addOption(sk.id, isEn() ? sk.name : `${sk.icon} · ${sk.name}`);
 				}
 				dd.setValue(this.plugin.settings.currentSkillId).onChange(async (value) => {
 					this.plugin.settings.currentSkillId = value;
 					await this.plugin.saveSettings();
 				});
-			});
+			})
+			.addButton((btn) =>
+				btn.setButtonText(isEn() ? "+ Custom / AI build" : "+ 新建 / AI 调研构建").onClick(() => {
+					const modal = new CustomSkillBuilderModal(this.plugin, undefined, () => this.display());
+					modal.open();
+					this.plugin.revealModal?.(modal);
+				})
+			);
+
+		this.renderCustomSkills(containerEl);
+		this.renderSag2Settings(containerEl);
+		this.renderAppearanceSettings(containerEl);
 
 		new Setting(containerEl)
 			.setName(t("setConfirmName"))
@@ -484,6 +562,305 @@ export class VoiceNotesSettingTab extends PluginSettingTab {
 		if (stats.req === 0) setting.settingEl.addClass("dsv-stats-empty");
 	}
 
+	/** 自定义学习技能列表（支持编辑、删除与让 DeepSeek 联网调研生成） */
+	private renderCustomSkills(containerEl: HTMLElement): void {
+		const list = this.plugin.settings.customSkills;
+		if (!list.length) return;
+		for (const cs of list) {
+			new Setting(containerEl)
+				.setName(`${cs.icon} ${cs.name}`)
+				.setDesc(`${cs.desc}${cs.folder ? ` · 目录：${cs.folder}` : ""}`)
+				.addButton((btn) =>
+					btn.setButtonText(isEn() ? "Edit" : "编辑").onClick(() => {
+						const modal = new CustomSkillBuilderModal(this.plugin, cs, () => this.display());
+						modal.open();
+						this.plugin.revealModal?.(modal);
+					})
+				)
+				.addButton((btn) =>
+					btn.setButtonText(isEn() ? "Delete" : "删除").onClick(async () => {
+						this.plugin.settings.customSkills = this.plugin.settings.customSkills.filter((x) => x.id !== cs.id);
+						if (this.plugin.settings.currentSkillId === cs.id) this.plugin.settings.currentSkillId = SKILLS[0].id;
+						await this.plugin.saveSettings();
+						this.display();
+					})
+				);
+		}
+	}
+
+	/** SAG2 本地仓库预处理、多跳 DPP 检索与 DeepSeek 缓存优化设置 */
+	private renderSag2Settings(containerEl: HTMLElement): void {
+		new Setting(containerEl)
+			.setName(isEn() ? "SAG2 Vault Pre-Indexing & Cache Optimization" : "SAG2 仓库预处理检索与省 Token 缓存")
+			.setHeading();
+
+		const stats = this.plugin.sag2?.stats();
+		const statusText = stats
+			? `当前已索引 ${stats.noteCount} 篇笔记 / ${stats.chunkCount} 个语义章节（累计免整篇读取约 ${stats.totalSavedChars.toLocaleString()} 字）。`
+			: "安装后自动扫描全库并增量监听新笔记，本地 0 Token 完成多跳去重召回，并稳定 DeepSeek 缓存前缀。";
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Enable SAG2 local vault index" : "启用 SAG2 本地仓库预处理引擎")
+			.setDesc(statusText)
+			.addToggle((tg) =>
+				tg.setValue(this.plugin.settings.sag2Enabled).onChange(async (value) => {
+					this.plugin.settings.sag2Enabled = value;
+					await this.plugin.saveSettings();
+					if (value) void this.plugin.sag2?.init();
+				})
+			)
+			.addButton((btn) =>
+				btn.setButtonText(isEn() ? "Rebuild index" : "立即重建索引").onClick(async () => {
+					if (!this.plugin.sag2) return;
+					btn.setDisabled(true);
+					btn.setButtonText("索引中…");
+					try {
+						const next = await this.plugin.sag2.rebuild();
+						new Notice(`SAG2 索引重建完成：${next.noteCount} 篇笔记 / ${next.chunkCount} 个章节`);
+						this.display();
+					} finally {
+						btn.setDisabled(false);
+						btn.setButtonText(isEn() ? "Rebuild index" : "立即重建索引");
+					}
+				})
+			);
+
+		new Setting(containerEl)
+			.setName(isEn() ? "SAG2 retrieval character budget" : "SAG2 单次召回字符预算")
+			.setDesc(
+				isEn()
+					? "Controls total characters returned per rag_search_vault call to minimize DeepSeek token spend."
+					: "单次查库最多回灌给 DeepSeek 的精选去重片段字数（默认 2400 字，越精简越省 Token）。"
+			)
+			.addSlider((slider) =>
+				slider
+					.setLimits(1000, 6000, 200)
+					.setValue(this.plugin.settings.sag2MaxChars)
+					.onChange(async (value) => {
+						this.plugin.settings.sag2MaxChars = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Custom synonym / abbreviation rules" : "自定义学科简称 / 同义词展开（可选）")
+			.setDesc(
+				isEn()
+					? "One pair per line (e.g. abbr=full name). Merged with built-in SAG2 medical/general abbreviations."
+					: "每行一条（如：高数=高等数学），仅在本地查询展开时生效，不修改笔记原文。"
+			)
+			.addTextArea((ta) => {
+				ta.setPlaceholder("高数=高等数学\n线代=线性代数");
+				ta.setValue(this.plugin.settings.sag2CustomVariants).onChange(async (value) => {
+					this.plugin.settings.sag2CustomVariants = value;
+					await this.plugin.saveSettings();
+				});
+				ta.inputEl.rows = 3;
+			});
+	}
+
+	/** 外观、开源图标、自定义背景照片、纯代码光学背景、灯光与移动端防误触设置 */
+	private renderAppearanceSettings(containerEl: HTMLElement): void {
+		new Setting(containerEl)
+			.setName(isEn() ? "Appearance, Custom Background & Mobile Ergonomics" : "外观、自定义背景与防误触设置")
+			.setHeading();
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Icon style" : "界面图标风格")
+			.setDesc(
+				isEn()
+					? "Choose between NotebookLM minimal line icons (Lucide) or Phosphor Duotone."
+					: "在 NotebookLM 极简线稿（Lucide）与双色质感（Phosphor Duotone）间自由切换。"
+			)
+			.addDropdown((dd) => {
+				dd.addOption("lucide", "NotebookLM 极简线稿（Lucide）");
+				dd.addOption("phosphor", "双色高级质感（Phosphor Duotone）");
+				dd.setValue(this.plugin.settings.uiIconPack).onChange(async (value) => {
+					this.plugin.settings.uiIconPack = value === "phosphor" ? "phosphor" : "lucide";
+					await this.plugin.saveSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Pure-code optical background" : "纯代码光学背景")
+			.setDesc(
+				isEn()
+					? "Subtle procedural atmosphere when no custom photo is set."
+					: "未设置自定义背景照片时展示的轻量纯代码光学背景。"
+			)
+			.addDropdown((dd) => {
+				dd.addOption("washi", "静谧纸墨（极简省电）");
+				dd.addOption("komorebi", "木漏れ日 · 窗边树影");
+				dd.addOption("rain", "窗前微雨 · 玻璃雨痕");
+				dd.addOption("caustics", "晴光水影 · 液态焦散");
+				dd.addOption("fluid", "丝绸流光 · 柔光流场");
+				dd.setValue(this.plugin.settings.uiVibeTheme).onChange(async (value) => {
+					this.plugin.settings.uiVibeTheme = value as UiVibeTheme;
+					await this.plugin.saveSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Ambient lighting" : "环境灯光氛围")
+			.setDesc(isEn() ? "Subtle top spotlight or input border breathing glow." : "顶部柔和天窗金属光晕或输入框边缘呼吸微光。")
+			.addDropdown((dd) => {
+				dd.addOption("linear-top", "Linear 天窗顶光");
+				dd.addOption("apple-edge", "Apple 边缘呼吸光");
+				dd.addOption("none", "纯净无灯光");
+				dd.setValue(this.plugin.settings.uiLighting).onChange(async (value) => {
+					this.plugin.settings.uiLighting = value as UiLighting;
+					await this.plugin.saveSettings();
+				});
+			});
+
+		const bgDesc = this.plugin.settings.uiBgImagePath
+			? `当前背景图：${this.plugin.settings.uiBgImagePath}`
+			: "可填写库内图片路径，或直接上传本地照片作为弹窗透明背景（默认不内置图片）。";
+		new Setting(containerEl)
+			.setName(isEn() ? "Custom background photo" : "自定义背景照片")
+			.setDesc(bgDesc)
+			.addText((text) =>
+				text
+					.setPlaceholder("assets/my-bg.jpg")
+					.setValue(this.plugin.settings.uiBgImagePath)
+					.onChange(async (value) => {
+						this.plugin.settings.uiBgImagePath = value.trim();
+						await this.plugin.saveSettings();
+					})
+			)
+			.addButton((btn) =>
+				btn.setButtonText(isEn() ? "Upload photo" : "上传照片").onClick(() => this.pickCustomBackground())
+			)
+			.addButton((btn) =>
+				btn.setButtonText(isEn() ? "Clear" : "清除").onClick(async () => {
+					this.plugin.settings.uiBgImagePath = "";
+					await this.plugin.saveSettings();
+					new Notice("已清除自定义背景照片");
+					this.display();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Background photo opacity" : "背景照片透明度")
+			.setDesc(
+				isEn()
+					? `Current: ${Math.round(this.plugin.settings.uiBgOpacity * 100)}%`
+					: `控制背景照片显示强度，默认 45%（当前 ${Math.round(this.plugin.settings.uiBgOpacity * 100)}%）。`
+			)
+			.addSlider((slider) =>
+				slider
+					.setLimits(10, 88, 2)
+					.setValue(Math.round(this.plugin.settings.uiBgOpacity * 100))
+					.onChange(async (value) => {
+						this.plugin.settings.uiBgOpacity = value / 100;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Background soft blur" : "背景轻柔雾化（px）")
+			.setDesc(
+				isEn()
+					? `Current: ${this.plugin.settings.uiBgBlur}px`
+					: `轻微柔化背景细节，保证文字绝对清晰（当前 ${this.plugin.settings.uiBgBlur}px）。`
+			)
+			.addSlider((slider) =>
+				slider
+					.setLimits(0, 12, 0.5)
+					.setValue(this.plugin.settings.uiBgBlur)
+					.onChange(async (value) => {
+						this.plugin.settings.uiBgBlur = value;
+						await this.plugin.saveSettings();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Button tactile feel" : "按压反馈手感")
+			.setDesc(isEn() ? "Subtle tactile press scale (no bouncy icon drops)." : "按钮与卡片的按压微回弹手感（克制跟手，不含弹跳落地）。")
+			.addDropdown((dd) => {
+				dd.addOption("crisp", "清脆轻弹（推荐）");
+				dd.addOption("jelly", "柔润回弹");
+				dd.addOption("magnetic", "轻磁吸跟随");
+				dd.addOption("off", "关闭动效（省电）");
+				dd.setValue(this.plugin.settings.uiSpringFeel).onChange(async (value) => {
+					this.plugin.settings.uiSpringFeel = value as UiSpringFeel;
+					await this.plugin.saveSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Mobile close button placement" : "手机弹窗关闭键防误触位置")
+			.setDesc(
+				isEn()
+					? "Keeps close away from the phone top-right control center gesture area. Dragging down the top bar also closes."
+					: "抽屉顶部自动避开手机右上角系统下滑热区；支持按住顶栏横条下滑关闭，也可自定义关闭按钮位置。"
+			)
+			.addDropdown((dd) => {
+				dd.addOption("safe-top", "安全区右上（避开系统下拉区）");
+				dd.addOption("footer-left", "底部左侧（大拇指直达）");
+				dd.addOption("swipe-only", "仅顶部下滑关闭（最极简）");
+				dd.setValue(this.plugin.settings.uiClosePlacement).onChange(async (value) => {
+					this.plugin.settings.uiClosePlacement = value as UiClosePlacement;
+					await this.plugin.saveSettings();
+				});
+			});
+	}
+
+	/** 从手机/电脑选择自定义背景照片，存入插件目录，不占用 data.json */
+	private pickCustomBackground(): void {
+		const input = activeDocument.createElement("input");
+		input.type = "file";
+		input.accept = "image/*";
+		input.addClass("dsv-file-input");
+		activeDocument.body.appendChild(input);
+		input.addEventListener("change", () => {
+			const file = input.files?.[0];
+			input.remove();
+			if (!file) return;
+			void (async () => {
+				try {
+					if (file.size > 12 * 1024 * 1024) {
+						new Notice("图片超过 12 MB，请先压缩一下再上传。");
+						return;
+					}
+					const ext = (file.name.split(".").pop() || "jpg").toLowerCase().replace(/[^a-z0-9]/g, "") || "jpg";
+					const buf = await file.arrayBuffer();
+					const cfgDir = this.app.vault.configDir;
+					const dir = normalizePath(`${cfgDir}/plugins/${this.plugin.manifest.id}`);
+					const dest = normalizePath(`${dir}/custom-bg.${ext}`);
+					try {
+						await this.app.vault.adapter.mkdir(dir);
+					} catch {
+						/* 目录已存在 */
+					}
+					await this.app.vault.adapter.writeBinary(dest, buf);
+					this.plugin.settings.uiBgImagePath = dest;
+					await this.plugin.saveSettings();
+					new Notice(`自定义背景已保存：${file.name}`);
+					this.display();
+				} catch (err) {
+					new Notice(`保存背景图失败：${errorText(err)}`);
+				}
+			})();
+		});
+		input.click();
+	}
+
+	/** 供外部解析已选背景照片的可用 URL（同时支持库内路径和插件目录路径） */
+	static resolveBackgroundUrl(app: App, rawPath: string): string | null {
+		const trimmed = (rawPath || "").trim();
+		if (!trimmed) return null;
+		const normalized = normalizePath(trimmed);
+		const file = app.vault.getAbstractFileByPath(normalized);
+		if (file instanceof TFile) {
+			return app.vault.getResourcePath(file);
+		}
+		const adapter = app.vault.adapter as unknown as { getResourcePath?: (p: string) => string };
+		if (typeof adapter?.getResourcePath === "function") {
+			return adapter.getResourcePath(normalized);
+		}
+		return null;
+	}
 }
 
 export function errorText(err: unknown): string {

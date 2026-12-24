@@ -1,6 +1,6 @@
 # DeepSeek Vault Agent
 
-> **v1.0.4 released** — Includes Whole PPT/PPTX parsing & background chunk queue with floating progress ring, Notebook Studio 6-pack workbench, two-stage photo archiving (zero contamination on existing notes), six built-in skills (including **Thinking Framework Extraction**), Android WebView modal & mobile file-picker fixes, and official MIT third-party attributions. Older pricing examples below are historical.
+> **v1.1.0 released** — Introduces the **SAG2 zero-dependency local vault pre-indexing & retrieval engine** (0-token offline multi-hop + abbreviation expansion + DPP deduplication + stable vault map prefix for higher DeepSeek Prompt Cache hits), **custom user skills with DeepSeek web-research auto-builder**, **NotebookLM-style grounded Q&A with clickable `[1][2]` citations & SAG2 vault linkage**, **mobile safe-area swipe-to-close drawer & droplet skill menu**, and full appearance controls (open-source Lucide / Phosphor icons, user-uploaded background photo with opacity & blur sliders, procedural optical backgrounds, lighting, and tactile press feel). Older pricing examples below are historical.
 
 **Say one sentence — it searches the web, reads the links, and writes the note.** A **mobile-first** AI agent for Obsidian on **iPhone and Android**, running on your own DeepSeek API key. It does run on desktop as well, but phones are what it was built for — that is the case it solves: no laptop at hand.
 
