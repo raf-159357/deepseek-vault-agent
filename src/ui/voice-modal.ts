@@ -474,11 +474,17 @@ export function buildContext(app: App, file: TFile | null, noteContent: string):
 	let selection = "";
 	let from: EditorPosition | undefined;
 	let to: EditorPosition | undefined;
-	if (view && view.file && file && view.file.path === file.path) {
-		selection = view.editor.getSelection() ?? "";
-		if (selection) {
-			from = view.editor.getCursor("from");
-			to = view.editor.getCursor("to");
+	if (view && view.file && file && view.file.path === file.path && view.editor) {
+		try {
+			selection = view.editor.getSelection?.() ?? "";
+			if (selection) {
+				from = view.editor.getCursor?.("from");
+				to = view.editor.getCursor?.("to");
+			}
+		} catch {
+			selection = "";
+			from = undefined;
+			to = undefined;
 		}
 	}
 	return { file, noteContent, selection, from, to };

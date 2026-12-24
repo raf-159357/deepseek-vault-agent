@@ -146,6 +146,14 @@ export function normalizeSettings(data: Partial<DeepSeekVoiceSettings>): DeepSee
 	merged.agentTimeLimitMin = typeof data.agentTimeLimitMin === "number" ? data.agentTimeLimitMin : 0;
 	merged.autoResume = data.autoResume !== false;
 	merged.fabWander = data.fabWander !== false;
+	merged.fabRight =
+		typeof data.fabRight === "number" && Number.isFinite(data.fabRight) && data.fabRight >= 8 && data.fabRight <= 1600
+			? Math.round(data.fabRight)
+			: DEFAULT_SETTINGS.fabRight;
+	merged.fabBottom =
+		typeof data.fabBottom === "number" && Number.isFinite(data.fabBottom) && data.fabBottom >= 8 && data.fabBottom <= 1600
+			? Math.round(data.fabBottom)
+			: DEFAULT_SETTINGS.fabBottom;
 	merged.currentSkillId = typeof data.currentSkillId === "string" ? data.currentSkillId : "journal";
 	merged.skillMine = data.skillMine && typeof data.skillMine === "object" ? data.skillMine : {};
 	merged.customSkills = Array.isArray(data.customSkills) ? data.customSkills : [];
@@ -520,6 +528,26 @@ export class VoiceNotesSettingTab extends PluginSettingTab {
 					this.plugin.settings.floatingButton = value;
 					await this.plugin.saveSettings();
 					this.plugin.syncFab();
+				})
+			)
+			.addButton((btn) =>
+				btn.setButtonText(isEn() ? "Reset position" : "重置回右下角").onClick(() => {
+					this.plugin.resetFabPosition();
+					new Notice(isEn() ? "Floating button reset to bottom-right." : "大肥鱼悬浮球已重置到右下角安全区。");
+				})
+			);
+
+		new Setting(containerEl)
+			.setName(isEn() ? "Floating button gentle walk" : "悬浮球小步走动")
+			.setDesc(
+				isEn()
+					? "Let the floating button stroll gently inside the safe area (same as v1.0.6). Turn off to keep it fixed."
+					: "延续 1.0.6 风格在安全可见区内偶尔轻步挪动；关闭后完全静止在你拖动的位置。"
+			)
+			.addToggle((tg) =>
+				tg.setValue(this.plugin.settings.fabWander).onChange(async (value) => {
+					this.plugin.settings.fabWander = value;
+					await this.plugin.saveSettings();
 				})
 			);
 

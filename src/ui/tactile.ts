@@ -96,10 +96,8 @@ export function applyModalAtmosphere(
 		fxCanvas = modalEl.createEl("canvas", { cls: "dsv-fx-canvas" });
 		fxCanvas.setAttribute("aria-hidden", "true");
 
-		engine = new OpticalWebGLEngine(modalEl, glCanvas, fxCanvas, photoEl);
-		if (engine.isWebGLActive()) {
-			stage.addClass("has-webgl");
-		}
+		engine = new OpticalWebGLEngine(modalEl, glCanvas, fxCanvas, photoEl, settings.uiVibeTheme);
+		stage.toggleClass("has-webgl", engine.isWebGLActive());
 
 		// 将指针移动与点击轻量转发给光学引擎（视差 + 点击涟漪），绝不阻塞点击
 		if (typeof modalEl.addEventListener === "function") {
@@ -146,6 +144,7 @@ export function applyModalAtmosphere(
 		syncDatasets(cfg);
 		bindTactile(cfg.uiSpringFeel);
 		engine?.setTheme(cfg.uiVibeTheme);
+		stageEl?.toggleClass("has-webgl", !!engine?.isWebGLActive());
 
 		if (opticalEl) {
 			opticalEl.className = `dsv-optical is-${cfg.uiVibeTheme}`;

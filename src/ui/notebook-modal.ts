@@ -203,15 +203,19 @@ export class NotebookModal extends Modal {
 
 	onOpen(): void {
 		this.modalEl.addClass("dsv-studio-modal");
-		this.atmosphere = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
-		this.appearDrawer = createAppearanceDrawer(this.modalEl, this.app, this.plugin, {
-			onChanged: () => this.refreshAppearance(),
-			onVisibilityChange: (open) => this.atmosphere?.setPaused(open),
-			onOpenFullSettings: () => {
-				this.close();
-				this.plugin.openSettings();
-			},
-		});
+		try {
+			this.atmosphere = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
+			this.appearDrawer = createAppearanceDrawer(this.modalEl, this.app, this.plugin, {
+				onChanged: () => this.refreshAppearance(),
+				onVisibilityChange: (open) => this.atmosphere?.setPaused(open),
+				onOpenFullSettings: () => {
+					this.close();
+					this.plugin.openSettings();
+				},
+			});
+		} catch {
+			/* 视觉增强层异常不影响资料工作台正常打开 */
+		}
 
 		const root = this.contentEl;
 		root.empty();

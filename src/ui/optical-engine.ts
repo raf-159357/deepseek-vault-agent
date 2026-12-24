@@ -218,6 +218,7 @@ interface RippleRing {
 export class OpticalWebGLEngine {
 	private gl: WebGLRenderingContext | null = null;
 	private program: WebGLProgram | null = null;
+	private glAttempted = false;
 	private uniforms: Record<string, WebGLUniformLocation | null> = {};
 	private fxCtx: CanvasRenderingContext2D | null = null;
 	private theme: UiVibeTheme = "washi";
@@ -242,11 +243,15 @@ export class OpticalWebGLEngine {
 		private readonly hostEl: HTMLElement,
 		private readonly bgCanvas: HTMLCanvasElement,
 		private readonly fxCanvas: HTMLCanvasElement,
-		private readonly photoImg: HTMLImageElement | null
+		private readonly photoImg: HTMLImageElement | null,
+		initialTheme: UiVibeTheme = "washi"
 	) {
 		this.startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
 		this.dark = this.detectDark();
-		this.initWebGL();
+		this.theme = initialTheme;
+		if (initialTheme !== "washi") {
+			this.ensureWebGL();
+		}
 		try {
 			this.fxCtx = typeof fxCanvas.getContext === "function" ? fxCanvas.getContext("2d") : null;
 		} catch {
@@ -263,9 +268,7 @@ export class OpticalWebGLEngine {
 			});
 			this.themeObs.observe(activeDocument.body, { attributes: true, attributeFilter: ["class"] });
 		}
-		if (this.gl || this.fxCtx) {
-			this.startLoop();
-		}
+		this.syncLoop();
 	}
 
 	private detectDark(): boolean {
@@ -277,7 +280,37 @@ export class OpticalWebGLEngine {
 	}
 
 	isWebGLActive(): boolean {
-		return !!this.gl && !!this.program;
+		return this.theme !== "washi" && !!this.gl && !!this.program;
+	}
+
+	private ensureWebGL(): void {
+		if (this.glAttempted || this.destroyed) return;
+		this.glAttempted = true;
+		this.initWebGL();
+		if (this.gl) {
+			this.gl.viewport(0, 0, this.bgCanvas.width, this.bgCanvas.height);
+		}
+	}
+
+	private shouldAnimate(): boolean {
+		if (this.destroyed || this.paused) return false;
+		if (this.isWebGLActive()) return true;
+		if (this.rings.length > 0 || this.hadRings) return true;
+		if (this.hasPhoto) {
+			const dx = Math.abs(this.ptr.tx - this.ptr.x);
+			const dy = Math.abs(this.ptr.ty - this.ptr.y);
+			if (dx > 0.004 || dy > 0.004) return true;
+		}
+		return false;
+	}
+
+	private syncLoop(): void {
+		if (this.shouldAnimate()) {
+			if (!this.rafId) this.startLoop();
+		} else if (this.rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+			window.cancelAnimationFrame(this.rafId);
+			this.rafId = 0;
+		}
 	}
 
 	private initWebGL(): void {
@@ -351,15 +384,21 @@ export class OpticalWebGLEngine {
 
 	setTheme(theme: UiVibeTheme): void {
 		this.theme = theme;
+		if (theme !== "washi") {
+			this.ensureWebGL();
+		}
+		this.syncLoop();
 	}
 
 	setHasPhoto(hasPhoto: boolean): void {
 		this.hasPhoto = hasPhoto;
 		this.bgCanvas.setCssProps({ opacity: hasPhoto ? "0.18" : "1" });
+		this.syncLoop();
 	}
 
 	setPaused(paused: boolean): void {
 		this.paused = paused;
+		this.syncLoop();
 	}
 
 	onPointerMove(localX: number, localY: number, dx: number, dy: number): void {
@@ -367,6 +406,7 @@ export class OpticalWebGLEngine {
 		this.ptr.ty = 1 - Math.max(0, Math.min(1, localY / Math.max(1, this.h)));
 		this.vel.tx = Math.max(-1.4, Math.min(1.4, dx * 0.032));
 		this.vel.ty = Math.max(-1.4, Math.min(1.4, -dy * 0.032));
+		if (this.hasPhoto || this.isWebGLActive()) this.syncLoop();
 	}
 
 	onClick(localX: number, localY: number): void {
@@ -376,7 +416,7 @@ export class OpticalWebGLEngine {
 			y: 1 - Math.max(0, Math.min(1, localY / Math.max(1, this.h))),
 			start: (now - this.startTime) / 1000,
 		};
-		if (this.rings.length < 4) {
+		if (this.rings.length < 4 && this.fxCtx) {
 			this.rings.push({
 				x: localX,
 				y: localY,
@@ -386,15 +426,22 @@ export class OpticalWebGLEngine {
 				maxLife: 0.42,
 				color: THEME_ACCENT[this.theme] ?? "#5b5280",
 			});
+			this.syncLoop();
 		}
 	}
 
 	private startLoop(): void {
 		if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") return;
 		const tick = (now: number): void => {
-			if (this.destroyed) return;
+			if (this.destroyed) {
+				this.rafId = 0;
+				return;
+			}
+			if (!this.shouldAnimate()) {
+				this.rafId = 0;
+				return;
+			}
 			this.rafId = window.requestAnimationFrame(tick);
-			if (this.paused) return;
 			if (typeof activeDocument !== "undefined" && activeDocument.visibilityState === "hidden") return;
 
 			const dtMs = now - this.lastDraw;
@@ -419,18 +466,23 @@ export class OpticalWebGLEngine {
 				});
 			}
 
-			if (this.gl && this.program) {
-				const gl = this.gl;
-				gl.useProgram(this.program);
-				gl.uniform1f(this.uniforms.u_time, t);
-				gl.uniform2f(this.uniforms.u_res, this.bgCanvas.width, this.bgCanvas.height);
-				gl.uniform2f(this.uniforms.u_ptr, this.ptr.x, this.ptr.y);
-				gl.uniform2f(this.uniforms.u_vel, this.vel.x, this.vel.y);
-				gl.uniform3f(this.uniforms.u_ripple0, this.ripple.x, this.ripple.y, t - this.ripple.start);
-				gl.uniform1f(this.uniforms.u_dark, this.dark ? 1.0 : 0.0);
-				gl.uniform1f(this.uniforms.u_intensity, 0.68);
-				gl.uniform1i(this.uniforms.u_mode, MODE_INDEX[this.theme] ?? 0);
-				gl.drawArrays(gl.TRIANGLES, 0, 6);
+			if (this.isWebGLActive() && this.gl && this.program) {
+				try {
+					const gl = this.gl;
+					gl.useProgram(this.program);
+					gl.uniform1f(this.uniforms.u_time, t);
+					gl.uniform2f(this.uniforms.u_res, this.bgCanvas.width, this.bgCanvas.height);
+					gl.uniform2f(this.uniforms.u_ptr, this.ptr.x, this.ptr.y);
+					gl.uniform2f(this.uniforms.u_vel, this.vel.x, this.vel.y);
+					gl.uniform3f(this.uniforms.u_ripple0, this.ripple.x, this.ripple.y, t - this.ripple.start);
+					gl.uniform1f(this.uniforms.u_dark, this.dark ? 1.0 : 0.0);
+					gl.uniform1f(this.uniforms.u_intensity, 0.68);
+					gl.uniform1i(this.uniforms.u_mode, MODE_INDEX[this.theme] ?? 0);
+					gl.drawArrays(gl.TRIANGLES, 0, 6);
+				} catch {
+					this.gl = null;
+					this.program = null;
+				}
 			}
 
 			if (this.fxCtx) {

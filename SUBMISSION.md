@@ -1,6 +1,14 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **1.1.1**
+Everything needed to submit version **1.1.2**
+
+- **Mobile Compatibility & v1.0.6 FAB Restoration Hotfix**:
+  - Restores exact v1.0.6 Big Fat Fish FAB sizing (`48×48`, `object-fit: contain`) and classic animations while adding mobile safe-area bounds clamping & automatic recovery (prevents the FAB from getting trapped near the top status bar / Dynamic Island or disappearing after switching from Settings back to normal notes), inserts the FAB cleanly behind open modals, and adds a **Reset position** button plus **Gentle walk** toggle in Settings.
+  - Fixes a Reading View launch crash in `buildContext()` when `view.editor` is unavailable, adds defensive error boundaries around visual atmosphere layers, defers cold-start SAG2 indexing by 600ms so startup never blocks mobile UI, switches WebGL optical shaders to zero-overhead on-demand activation (0 WebGL / 0 idle RAF on default `Washi` theme), and fixes mobile header subtitle truncation + sticky footer alignment.
+- **Includes all 1.1.0–1.1.1 features**: SAG2 zero-dependency local vault pre-indexing & 0-token multi-hop DPP retrieval, DeepSeek web-research custom skill builder, NotebookLM grounded Q&A with clickable `[1][2]` citation drawers, and live in-modal ⚙️ appearance drawer.
+- Passes `eslint-plugin-obsidianmd` with 0 errors, all 18 automated test suites, and headless mobile/desktop E2E verification.
+
+**1.1.1**
 
 - **Full Desktop & Mobile Visual UI Overhaul + Live In-Modal Appearance Drawer**: Brings the complete visual & ergonomics polish into both Desktop and Mobile modals — unified rounded glass sheet framing (hiding Obsidian's redundant top-right close button), single-row header with circular-badge droplet skill switcher, `SAG2 · N` emerald status pill, ⚙️ **Live Appearance Drawer** (instant Lucide / Phosphor Duotone icon pack switch, local custom photo upload with live 10%–88% opacity & 0–12px blur sliders, 5 lightweight 30fps/0.5x WebGL optical shaders with CSS fallback, Linear skylight / Apple breathing composer glow, tactile press feels without bounce-drop, and safe-area close placement), unified top `AI Command | Study Material AI Analysis` segmented switcher, floating 3-metric SAG2 pre-search drawer with quick abbreviation samples, enriched Studio 2×3 cards with descriptions & semantic icon badges, and Big Fat Fish primary CTA button.
 - **Includes all 1.1.0 SAG2 & Custom Skill upgrades**: Zero-dependency local vault pre-indexing (`sag2-index.json`), 0-Token abbreviation expansion + BM25 + 2-hop + DPP deduplication, deterministic vault map prefix for higher DeepSeek Prompt Cache hit rates, DeepSeek web-research custom skill builder, and NotebookLM-style grounded Q&A with clickable `[1][2]` source excerpt drawers.

@@ -111,15 +111,19 @@ export class AgentModal extends Modal {
 
 	onOpen(): void {
 		this.modalEl.addClass("dsv-modal");
-		this.atmosphere = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
-		this.appearDrawer = createAppearanceDrawer(this.modalEl, this.app, this.plugin, {
-			onChanged: () => this.refreshAppearance(),
-			onVisibilityChange: () => this.syncOverlayPause(),
-			onOpenFullSettings: () => {
-				this.close();
-				this.plugin.openSettings();
-			},
-		});
+		try {
+			this.atmosphere = applyModalAtmosphere(this.modalEl, this.app, this.plugin.settings);
+			this.appearDrawer = createAppearanceDrawer(this.modalEl, this.app, this.plugin, {
+				onChanged: () => this.refreshAppearance(),
+				onVisibilityChange: () => this.syncOverlayPause(),
+				onOpenFullSettings: () => {
+					this.close();
+					this.plugin.openSettings();
+				},
+			});
+		} catch {
+			/* 视觉增强层异常不影响核心对话弹窗正常打开 */
+		}
 
 		const { contentEl } = this;
 		contentEl.empty();

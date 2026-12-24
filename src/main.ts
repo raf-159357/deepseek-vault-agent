@@ -39,6 +39,8 @@ export default class DeepSeekVoicePlugin extends Plugin {
 	private resuming = false;
 	private fabEl: HTMLElement | null = null;
 	private fabRing: SVGCircleElement | null = null;
+	private fabDragging = false;
+	private sag2InitTimer: number | null = null;
 	/** 还在跑的后台任务数（PPT 解析、Studio 长任务等） */
 	private jobCount = 0;
 	private statsTimer: number | null = null;
@@ -127,8 +129,16 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			} else {
 				void this.maybeResume();
 				this.jobs.resumePendingJobs();
+				this.ensureFabVisible();
 			}
 		});
+		if (typeof window !== "undefined") {
+			this.registerDomEvent(window, "resize", () => this.ensureFabVisible());
+		}
+		if (typeof this.app.workspace.on === "function") {
+			this.registerEvent(this.app.workspace.on("layout-change", () => this.ensureFabVisible()));
+			this.registerEvent(this.app.workspace.on("active-leaf-change", () => this.ensureFabVisible()));
+		}
 
 		this.addRibbonIcon("sparkles", s("ribbonAgent"), () => {
 			void this.openAgent({});
@@ -210,7 +220,11 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			this.syncFab();
 			if (this.settings.sag2Enabled) {
-				void this.sag2.init();
+				// 延迟 600ms 启动全库索引，避免移动端冷启动抢占主线程阻塞悬浮球与首屏交互
+				this.sag2InitTimer = window.setTimeout(() => {
+					this.sag2InitTimer = null;
+					void this.sag2.init().catch(() => {});
+				}, 600);
 			}
 			const running = this.jobs.list().find((job) => job.status === "running");
 			if (running) {
@@ -265,12 +279,17 @@ export default class DeepSeekVoicePlugin extends Plugin {
 	}
 
 	onunload(): void {
+		if (this.sag2InitTimer !== null) {
+			window.clearTimeout(this.sag2InitTimer);
+			this.sag2InitTimer = null;
+		}
 		this.sag2?.dispose();
 		this.jobs?.dispose();
 		void this.persistSession();
 		this.fabEl?.remove();
 		this.fabEl = null;
 		this.fabRing = null;
+		this.fabDragging = false;
 	}
 
 	/** 按设置切换界面语言；改完文案的入口需要重开弹窗才生效 */
@@ -280,37 +299,121 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		else resetLang();
 	}
 
+	/** 计算移动端安全可见区内的悬浮球坐标（避开顶部刘海/灵动岛栏与底部液态玻璃导航栏） */
+	private computeFabBounds(elW = 52, elH = 52): { minR: number; maxR: number; minB: number; maxB: number; vw: number; vh: number } {
+		const vw = typeof window !== "undefined" && window.innerWidth > 120 ? window.innerWidth : 390;
+		const vh = typeof window !== "undefined" && window.innerHeight > 240 ? window.innerHeight : 844;
+		const minR = 12;
+		const maxR = Math.max(minR, vw - elW - 12);
+		const minB = Math.min(96, Math.max(16, Math.floor(vh * 0.12)));
+		const maxB = Math.max(minB + 24, vh - elH - 128);
+		return { minR, maxR, minB, maxB, vw, vh };
+	}
+
+	/** 将坐标限制在安全可见区；若历史存档已卡到顶部状态栏外或为非法值，自动回正到右下角舒适区 */
+	private clampFabCoords(right: number, bottom: number, autoHeal = false): { right: number; bottom: number; healed: boolean } {
+		const { minR, maxR, minB, maxB, vw, vh } = this.computeFabBounds();
+		const invalid = !Number.isFinite(right) || !Number.isFinite(bottom);
+		const trappedAtEdge =
+			autoHeal && (bottom > vh - 96 || bottom < 8 || right < 4 || right > vw - 24);
+		if (invalid || trappedAtEdge) {
+			return {
+				right: Math.min(maxR, Math.max(minR, 16)),
+				bottom: Math.min(maxB, Math.max(minB, 112)),
+				healed: true,
+			};
+		}
+		const r = Math.round(Math.min(maxR, Math.max(minR, right)));
+		const b = Math.round(Math.min(maxB, Math.max(minB, bottom)));
+		return { right: r, bottom: b, healed: r !== right || b !== bottom };
+	}
+
+	/** 视图切换、窗口缩放、从设置页返回笔记或回到前台时自检：确保悬浮球仍在 DOM 中且坐标安全可见 */
+	ensureFabVisible(): void {
+		const shouldShow = Platform.isMobile && this.settings.floatingButton;
+		if (!shouldShow) {
+			if (this.fabEl) this.syncFab();
+			return;
+		}
+		if (!this.fabEl || this.fabEl.isConnected === false) {
+			this.fabEl = null;
+			this.fabRing = null;
+			this.syncFab();
+			return;
+		}
+		if (this.fabDragging) return;
+		const pos = this.clampFabCoords(this.settings.fabRight, this.settings.fabBottom, true);
+		if (pos.healed) {
+			this.settings.fabRight = pos.right;
+			this.settings.fabBottom = pos.bottom;
+			void this.saveSettings();
+		}
+		this.fabEl.setCssProps({
+			right: `${pos.right}px`,
+			bottom: `${pos.bottom}px`,
+		});
+	}
+
+	/** 手动把悬浮球重置回右下角安全舒适区（供设置页按钮调用） */
+	resetFabPosition(): void {
+		const pos = this.clampFabCoords(16, 112, false);
+		this.settings.fabRight = pos.right;
+		this.settings.fabBottom = pos.bottom;
+		void this.saveSettings();
+		if (this.fabEl && this.fabEl.isConnected !== false) {
+			this.fabEl.setCssProps({
+				right: `${pos.right}px`,
+				bottom: `${pos.bottom}px`,
+			});
+		} else {
+			this.syncFab();
+		}
+	}
+
 	/**
 	 * 手机上的悬浮按钮：点一下直接进新版 AI 指令（内含语音按钮），按住可拖动位置。
 	 * 彻底移除 550ms 长按跳旧版语音弹窗的逻辑，避免安卓 WebView 吞 pointerup 或微长按误跳旧版。
+	 * 图标尺寸、动效与交互完全延续 1.0.6 稳定实测方案，并补齐 iOS/Android 安全区自愈防越界。
 	 */
-
 	syncFab(): void {
 		const shouldShow = Platform.isMobile && this.settings.floatingButton;
 		if (!shouldShow) {
 			this.fabEl?.remove();
 			this.fabEl = null;
 			this.fabRing = null;
+			this.fabDragging = false;
 			return;
 		}
-		if (this.fabEl) return;
+		if (this.fabEl && this.fabEl.isConnected !== false) {
+			this.ensureFabVisible();
+			return;
+		}
+		this.fabEl?.remove();
+		this.fabEl = null;
+		this.fabRing = null;
+
+		const initial = this.clampFabCoords(this.settings.fabRight, this.settings.fabBottom, true);
+		if (initial.healed) {
+			this.settings.fabRight = initial.right;
+			this.settings.fabBottom = initial.bottom;
+			void this.saveSettings();
+		}
 
 		const el = activeDocument.createElement("div");
 		el.addClass("dsv-fab");
 		el.setAttribute("role", "button");
 		el.setAttribute("aria-label", s("amTitle"));
 		// 图标：大肥鱼鲸鱼娘（原项目 1190fasheqi/dafeiyu-pet，MIT License，见 THIRD-PARTY-NOTICES.md）
-		// 已按 52px 圆钮裁成头肩构图并量化压缩，约 3.7 KB
+		// 延续 1.0.6 真机实测版本：48px + object-fit: contain，不叠加文字徽章
 		const art = el.createSpan({ cls: "dsv-fab-art" });
-		// 图标：大肥鱼鲸鱼娘（1190fasheqi/dafeiyu-pet，MIT），整圆全覆盖，不叠加文字徽章
 		const icon = art.createEl("img");
-		icon.width = 52;
-		icon.height = 52;
+		icon.width = 48;
+		icon.height = 48;
 		icon.alt = "";
 		icon.src = FAB_ICON;
 		el.setCssProps({
-			right: `${this.settings.fabRight}px`,
-			bottom: `${this.settings.fabBottom}px`,
+			right: `${initial.right}px`,
+			bottom: `${initial.bottom}px`,
 		});
 
 		// 后台任务的环形进度：贴着圆钮边缘，不点开弹窗也能看到跑到哪了
@@ -321,7 +424,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			cls: "dsv-fab-ring-bar",
 			attr: { cx: "26", cy: "26", r: `${RING_R}` },
 		});
-		this.fabRing.setCssProps({ strokeDasharray: `${2 * Math.PI * RING_R}` });
+		this.fabRing.setCssProps({ "stroke-dasharray": `${2 * Math.PI * RING_R}` });
 
 		/** 两条触发路径（pointerup / click）只允许真正开一次弹窗 */
 		let lastOpen = 0;
@@ -353,15 +456,14 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			}
 		};
 
-		/** 走两步：挑一个附近的新位置，慢慢滑过去，走的时候身体会上下晃 */
+		/** 走两步：挑一个附近的新位置，慢慢滑过去，走的时候身体会上下晃（严格留在安全可见区内） */
 		const wanderTimer = window.setInterval(() => {
 			if (frozen || dragging || !this.settings.floatingButton || activeDocument.visibilityState === "hidden") return;
 			if (!this.settings.fabWander) return;
-			if (this.fabEl !== el) return;
-			const maxR = Math.max(8, window.innerWidth - el.offsetWidth - 10);
-			const maxB = Math.max(8, window.innerHeight - el.offsetHeight - 10);
-			const nextR = Math.min(maxR, Math.max(8, this.settings.fabRight + (Math.random() * 160 - 80)));
-			const nextB = Math.min(maxB, Math.max(8, this.settings.fabBottom + (Math.random() * 120 - 60)));
+			if (this.fabEl !== el || el.isConnected === false) return;
+			const { minR, maxR, minB, maxB } = this.computeFabBounds(el.offsetWidth || 52, el.offsetHeight || 52);
+			const nextR = Math.min(maxR, Math.max(minR, this.settings.fabRight + (Math.random() * 140 - 70)));
+			const nextB = Math.min(maxB, Math.max(minB, this.settings.fabBottom + (Math.random() * 100 - 50)));
 			const goingLeft = nextR > this.settings.fabRight;
 			el.toggleClass("is-left", goingLeft);
 			el.addClass("is-walking");
@@ -374,14 +476,18 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			if (activePointerId !== null) return;
 			activePointerId = evt.pointerId;
 			dragging = false;
+			this.fabDragging = false;
 			frozen = true;
 			maxMove = 0;
 			startX = evt.clientX;
 			startY = evt.clientY;
 			// 只记坐标，不在这里改 right/bottom —— 一按就挪位置会把点击抖成拖动
 			const rect = el.getBoundingClientRect();
-			startRight = Math.max(8, window.innerWidth - rect.right);
-			startBottom = Math.max(8, window.innerHeight - rect.bottom);
+			const rawR = rect.width > 0 ? window.innerWidth - rect.right : this.settings.fabRight;
+			const rawB = rect.height > 0 ? window.innerHeight - rect.bottom : this.settings.fabBottom;
+			const safeStart = this.clampFabCoords(rawR, rawB, false);
+			startRight = safeStart.right;
+			startBottom = safeStart.bottom;
 			try {
 				el.setPointerCapture(evt.pointerId);
 			} catch {
@@ -398,14 +504,14 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			maxMove = Math.max(maxMove, Math.hypot(dx, dy));
 			if (!dragging && maxMove > 20) {
 				dragging = true;
+				this.fabDragging = true;
 				el.addClass("is-dragging");
 			}
 			if (!dragging) return;
 			evt.preventDefault();
-			const maxRight = Math.max(8, window.innerWidth - el.offsetWidth - 8);
-			const maxBottom = Math.max(8, window.innerHeight - el.offsetHeight - 8);
-			const right = Math.max(8, Math.min(startRight + dx, maxRight));
-			const bottom = Math.max(8, Math.min(startBottom + dy, maxBottom));
+			const { minR, maxR, minB, maxB } = this.computeFabBounds(el.offsetWidth || 52, el.offsetHeight || 52);
+			const right = Math.max(minR, Math.min(startRight + dx, maxR));
+			const bottom = Math.max(minB, Math.min(startBottom + dy, maxB));
 			el.setCssProps({ right: `${Math.round(right)}px`, bottom: `${Math.round(bottom)}px` });
 		});
 
@@ -415,6 +521,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			releaseCapture(evt.pointerId);
 			activePointerId = null;
 			frozen = false;
+			this.fabDragging = false;
 			el.removeClass("is-pressed");
 			const moved = maxMove >= 24;
 			if (dragging) {
@@ -423,8 +530,15 @@ export default class DeepSeekVoicePlugin extends Plugin {
 				if (moved) {
 					lastDragAt = Date.now();
 					const rect = el.getBoundingClientRect();
-					this.settings.fabRight = Math.max(8, Math.round(window.innerWidth - rect.right));
-					this.settings.fabBottom = Math.max(8, Math.round(window.innerHeight - rect.bottom));
+					const rawR = rect.width > 0 ? window.innerWidth - rect.right : this.settings.fabRight;
+					const rawB = rect.height > 0 ? window.innerHeight - rect.bottom : this.settings.fabBottom;
+					const clamped = this.clampFabCoords(rawR, rawB, false);
+					this.settings.fabRight = clamped.right;
+					this.settings.fabBottom = clamped.bottom;
+					el.setCssProps({
+						right: `${clamped.right}px`,
+						bottom: `${clamped.bottom}px`,
+					});
 					el.addClass("is-landing");
 					window.setTimeout(() => el.removeClass("is-landing"), 360);
 					void this.saveSettings();
@@ -447,6 +561,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			const wasTap = !dragging && maxMove < 24;
 			activePointerId = null;
 			dragging = false;
+			this.fabDragging = false;
 			frozen = false;
 			el.removeClass("is-pressed");
 			el.removeClass("is-dragging");
@@ -460,7 +575,14 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			openAgentOnce();
 		});
 
-		activeDocument.body.appendChild(el);
+		// 若在设置/社区插件弹窗打开期间启用插件，插在 .modal-container 之前，避免盖在设置标题上
+		const bodyChildren = activeDocument.body.children ? Array.from(activeDocument.body.children) : [];
+		const firstModal = bodyChildren.find((child) => child.classList?.contains("modal-container")) ?? null;
+		if (firstModal && typeof activeDocument.body.insertBefore === "function") {
+			activeDocument.body.insertBefore(el, firstModal);
+		} else {
+			activeDocument.body.appendChild(el);
+		}
 		this.fabEl = el;
 	}
 
@@ -474,7 +596,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		if (typeof pct !== "number" || !this.fabRing) return;
 		const c = 2 * Math.PI * 24;
 		const clamped = Math.max(0, Math.min(100, pct));
-		this.fabRing.setCssProps({ strokeDashoffset: `${c * (1 - clamped / 100)}` });
+		this.fabRing.setCssProps({ "stroke-dashoffset": `${c * (1 - clamped / 100)}` });
 	}
 
 	/** 有长任务在跑：圆钮外圈转起来（总量未知时用不定态动画） */

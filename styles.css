@@ -2654,25 +2654,20 @@
 /* —— 真机兜底：安卓 WebView 上弹窗的入场 transform 偶尔停在 translateY(100%)，
    弹窗被顶在视口下方 802px 处，"点了像没反应"。这个 class 用 !important 压过动画。 —— */
 .dsv-modal.dsv-nofx,
-.dsv-studio-modal.dsv-nofx {
+.dsv-studio-modal.dsv-nofx,
+.dsv-sheet-modal.dsv-nofx {
 	transform: none !important;
 }
 
 /* ============================================================================
-   1.1.1 全面视觉升级：双端统一极简抽屉、WebGL 光学背景、照片透明度/雾化、
-   弹窗内嵌实时外观抽屉、顶部分段栏、SAG2 三指标浮层、开源双色图标与灯光系统
+   1.1.2 全面视觉升级与移动端兼容性加固：双端统一极简抽屉、按需 WebGL 光学背景、
+   照片透明度/雾化、实时外观抽屉、顶部分段栏、SAG2 三指标浮层与 1.0.6 原版大肥鱼悬浮球
    ============================================================================ */
 
-/* 大肥鱼悬浮球整圆全覆盖（无遮挡文字徽章） */
-.dsv-fab-art {
-	width: 52px;
-	height: 52px;
-}
-
-.dsv-fab-art img {
-	width: 100%;
-	height: 100%;
-	object-fit: cover;
+/* 大肥鱼悬浮球严格延续 1.0.6 的 48px + object-fit: contain 动效与层级，仅补齐独立合成层隔离 */
+.dsv-fab {
+	z-index: 40;
+	isolation: isolate;
 }
 
 /* —— 双端统一弹窗壳体 + 5 套克制光学主题色板（浅色 / 深色） —— */
@@ -2854,7 +2849,7 @@
 	position: relative;
 	z-index: 4;
 	background: transparent;
-	padding: 8px 16px 14px;
+	padding: 8px 16px 0;
 	display: flex;
 	flex-direction: column;
 	gap: 10px;
@@ -2867,20 +2862,27 @@
 	transform: translateY(var(--dsv-drag-y, 0px)) !important;
 }
 
-/* 移动端防误触安全区抽屉：避开手机顶栏与右上角控制中心下滑手势 */
+/* 移动端防误触安全区抽屉：避开手机顶栏与右上角控制中心下滑手势，不重复叠加安全区 */
 .is-mobile .dsv-sheet-modal {
+	display: flex;
+	flex-direction: column;
+	align-self: flex-end;
 	width: 100%;
 	max-width: 100%;
-	margin-top: calc(env(safe-area-inset-top, 18px) + 28px);
-	height: calc(100% - env(safe-area-inset-top, 18px) - 28px);
-	max-height: calc(100% - env(safe-area-inset-top, 18px) - 28px);
+	margin: 0;
+	height: calc(100% - 20px);
+	max-height: calc(100% - 20px);
 	border-radius: 26px 26px 0 0;
 	box-shadow: 0 -14px 44px rgba(0, 0, 0, 0.24);
 }
 
 .is-mobile .dsv-sheet-modal .modal-content {
+	flex: 1 1 auto;
+	min-height: 0;
+	height: 100%;
 	max-height: 100%;
-	padding: 8px 14px calc(env(safe-area-inset-bottom, 12px) + 12px);
+	-webkit-overflow-scrolling: touch;
+	padding: 8px 14px 0;
 }
 
 /* 关闭位置设置双端统一生效 */
@@ -2960,10 +2962,14 @@
 	inset: 0;
 	width: 100%;
 	height: 100%;
-	display: block;
+	display: none;
 	pointer-events: none;
 	z-index: 0;
 	transition: opacity 220ms ease;
+}
+
+.dsv-bg-stage.has-webgl .dsv-bg-gl {
+	display: block;
 }
 
 .dsv-bg-stage.has-webgl .dsv-optical {
@@ -3249,6 +3255,7 @@
 	gap: 8px;
 	min-width: 0;
 	flex: 1 1 auto;
+	overflow: hidden;
 }
 
 .dsv-st-sheet-head .dsv-st-title-wrap {
@@ -3256,6 +3263,9 @@
 	flex-direction: column;
 	align-items: flex-start;
 	gap: 1px;
+	min-width: 0;
+	max-width: 100%;
+	overflow: hidden;
 }
 
 .dsv-st-sheet-head .dsv-st-title-wrap h2 {
@@ -3263,6 +3273,14 @@
 	font-size: 1.02em;
 	font-weight: 700;
 	line-height: 1.25;
+}
+
+.dsv-st-sheet-head .dsv-st-sub {
+	display: block;
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .dsv-sheet-head-right {
@@ -3766,10 +3784,19 @@
 	white-space: nowrap;
 }
 
-/* —— 底部主 CTA 按钮（跟随光学主题色 + 大肥鱼头像） —— */
+/* —— 底部主 CTA 按钮（跟随光学主题色 + 大肥鱼头像，双端吸底零漏字） —— */
 .dsv-sheet-modal .dsv-footer {
-	padding-top: 8px;
+	position: sticky;
+	bottom: 0;
+	z-index: 10;
+	margin-top: auto;
+	padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 12px);
+	background: var(--dsv-bg);
 	border-top: 1px solid var(--dsv-bd);
+}
+
+.dsv-sheet-modal .dsv-st-footer-close {
+	padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
 }
 
 .dsv-sheet-modal .dsv-footer .dsv-btn-main.mod-cta {
