@@ -392,7 +392,10 @@ export class OpticalWebGLEngine {
 
 	setHasPhoto(hasPhoto: boolean): void {
 		this.hasPhoto = hasPhoto;
-		this.bgCanvas.setCssProps({ opacity: hasPhoto ? "0.18" : "1" });
+		this.bgCanvas.toggleClass("is-dimmed", hasPhoto);
+		if (!hasPhoto && this.photoImg) {
+			this.photoImg.setCssProps({ transform: "" });
+		}
 		this.syncLoop();
 	}
 

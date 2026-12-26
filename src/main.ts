@@ -439,7 +439,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 			cls: "dsv-fab-ring-bar",
 			attr: { cx: "26", cy: "26", r: `${RING_R}` },
 		});
-		this.fabRing.setCssProps({ "stroke-dasharray": `${2 * Math.PI * RING_R}` });
+		this.fabRing.setCssProps({ "--dsv-ring-dash": `${2 * Math.PI * RING_R}` });
 
 		/** 两条触发路径（pointerup / click）只允许真正开一次弹窗 */
 		let lastOpen = 0;
@@ -605,7 +605,7 @@ export default class DeepSeekVoicePlugin extends Plugin {
 		if (typeof pct !== "number" || !this.fabRing) return;
 		const c = 2 * Math.PI * 24;
 		const clamped = Math.max(0, Math.min(100, pct));
-		this.fabRing.setCssProps({ "stroke-dashoffset": `${c * (1 - clamped / 100)}` });
+		this.fabRing.setCssProps({ "--dsv-ring-offset": `${c * (1 - clamped / 100)}` });
 	}
 
 	/** 有长任务在跑：圆钮外圈转起来（总量未知时用不定态动画） */

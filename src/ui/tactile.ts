@@ -159,15 +159,17 @@ export function applyModalAtmosphere(
 				modalEl.addClass("has-custom-bg");
 				if (photoEl.src !== photoUrl) photoEl.src = photoUrl;
 				photoEl.addClass("is-active");
+				photoEl.toggleClass("has-blur", cfg.uiBgBlur > 0);
 				photoEl.setCssProps({
-					opacity: String(cfg.uiBgOpacity),
-					filter: cfg.uiBgBlur > 0 ? `blur(${cfg.uiBgBlur}px)` : "none",
+					"--dsv-photo-opacity": String(cfg.uiBgOpacity),
+					"--dsv-photo-blur": `${Math.max(0, cfg.uiBgBlur)}px`,
 				});
 				veilEl.addClass("is-active");
 				engine?.setHasPhoto(true);
 			} else {
 				modalEl.removeClass("has-custom-bg");
 				photoEl.removeClass("is-active");
+				photoEl.removeClass("has-blur");
 				if (typeof photoEl.removeAttribute === "function") photoEl.removeAttribute("src");
 				veilEl.removeClass("is-active");
 				engine?.setHasPhoto(false);

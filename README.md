@@ -1,6 +1,6 @@
 # DeepSeek Vault Agent
 
-> **v1.1.3 released** — Critical iPhone Safari/WebKit fix (fixes `InvalidCharacterError` in `createSvg` that aborted modal rendering on iOS, hardens v1.0.6 Big Fat Fish FAB with dual CSS-variable + `setCssStyles` positioning at `z-index: 49` & startup checks, and hides iOS native close button overlap) on top of **v1.1.0–1.1.2** (**SAG2 local vault pre-indexing & 0-token multi-hop DPP retrieval**, **custom skills + DeepSeek web-research builder**, **NotebookLM grounded Q&A**, and **live in-modal ⚙️ appearance drawer**). Older pricing examples below are historical.
+> **v1.1.4 released** — Obsidian Community Plugins scanner compliance & reproducible build update (migrates FAB progress-ring SVG stroke attributes and optical background photo dimming/blur to CSS variables and classes to resolve `obsidianmd/no-static-styles-assignment`, plus deterministic build banner & `package-lock.json`) on top of **v1.1.0–1.1.3** (iPhone Safari/WebKit `createSvg` crash fix, hardened v1.0.6 Big Fat Fish FAB, **SAG2 local vault pre-indexing & 0-token multi-hop DPP retrieval**, **custom skills + DeepSeek web-research builder**, **NotebookLM grounded Q&A**, and **live in-modal ⚙️ appearance drawer**). Older pricing examples below are historical.
 
 **Say one sentence — it searches the web, reads the links, and writes the note.** A **mobile-first** AI agent for Obsidian on **iPhone and Android**, running on your own DeepSeek API key. It does run on desktop as well, but phones are what it was built for — that is the case it solves: no laptop at hand.
 

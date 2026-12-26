@@ -1535,7 +1535,8 @@
 .dsv-fab-ring-bar {
 	stroke: var(--interactive-accent);
 	stroke-linecap: round;
-	stroke-dashoffset: 0;
+	stroke-dasharray: var(--dsv-ring-dash, 0);
+	stroke-dashoffset: var(--dsv-ring-offset, 0);
 	transition: stroke-dashoffset 240ms linear;
 	transform-origin: 50% 50%;
 }
@@ -2979,6 +2980,10 @@
 	display: block;
 }
 
+.dsv-bg-gl.is-dimmed {
+	opacity: 0.18;
+}
+
 .dsv-bg-stage.has-webgl .dsv-optical {
 	display: none;
 }
@@ -3005,10 +3010,18 @@
 	will-change: transform;
 }
 
+.dsv-bg-photo.is-active {
+	opacity: var(--dsv-photo-opacity, 0.45);
+}
+
+.dsv-bg-photo.is-active.has-blur {
+	filter: blur(var(--dsv-photo-blur, 0px));
+}
+
 .dsv-bg-photo:not(.is-active) {
-	opacity: 0 !important;
-	filter: none !important;
-	transform: none !important;
+	opacity: 0;
+	filter: none;
+	transform: none;
 }
 
 .dsv-bg-veil {

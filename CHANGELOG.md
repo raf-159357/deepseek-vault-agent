@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.4 — 2026-12-26
+
+### 社区插件商店合规与可复现构建修复
+
+- **消除社区商店自动扫描触发的样式风险（恢复 `community-plugins.json` 收录）**：
+  - 将 `src/main.ts` 中悬浮球进度环的 `"stroke-dasharray"` 与 `"stroke-dashoffset"` 改为通过 CSS 自定义属性 `--dsv-ring-dash` / `--dsv-ring-offset` 经由 `styles.css` 驱动，彻底消除 Obsidian Community Plugins 扫描器的 `obsidianmd/no-static-styles-assignment` 风险项。
+  - 将背景画布压暗与自定义背景图透明度/雾化切换同步迁移为 `.dsv-bg-gl.is-dimmed`、`.dsv-bg-photo.is-active` / `.has-blur` 类与 `--dsv-photo-opacity` / `--dsv-photo-blur` 变量，同步减少非必要 `!important` 声明。
+- **确定性可复现构建**：
+  - 移除 `esbuild.config.mjs` 构建横幅中的动态时间戳并统一换行符，同步随仓库提供 `package-lock.json`，支持 Obsidian 商店门户逐字节复现验证 `main.js`。
+- **完整保留 1.1.3 iPhone / 桌面端全功能**：保留 iOS WebKit `createSvg` 崩溃修复、1.0.6 风格大肥鱼悬浮球尺寸（`48×48`）与安全区定位自愈、SAG2 检索、自定义技能与外观抽屉。
+
 ## 1.1.3 — 2026-12-24
 
 ### 关键真机崩溃修复（iPhone Safari / WebKit 弹窗空白根治）

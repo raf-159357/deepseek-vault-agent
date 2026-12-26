@@ -1,8 +1,17 @@
 # Marketplace submission sheet / 上架提交材料
 
-Everything needed to submit version **1.1.3**
+Everything needed to submit version **1.1.4**
 
-- **Critical iPhone WebKit Hotfix**:
+- **Community Plugins Scanner Compliance & Reproducible Build**:
+  - Eliminates both `obsidianmd/no-static-styles-assignment` findings flagged by the `community.obsidian.md` automated scanner by driving the FAB progress ring's `stroke-dasharray` / `stroke-dashoffset` (`src/main.ts`) via CSS custom properties (`--dsv-ring-dash`, `--dsv-ring-offset`) in `styles.css`.
+  - Migrates optical background dimming and custom background opacity/blur to CSS classes (`.dsv-bg-gl.is-dimmed`, `.dsv-bg-photo.is-active`, `.has-blur`) and CSS custom properties (`--dsv-photo-opacity`, `--dsv-photo-blur`), removing 3 unnecessary `!important` overrides in `styles.css`.
+  - Makes `esbuild.config.mjs` produce a deterministic byte-for-byte reproducible `main.js` (version banner instead of wall-clock timestamp + normalized LF newlines) and includes `package-lock.json` so Obsidian Portal build verification can validate the build cleanly.
+- **Includes all 1.1.0–1.1.3 fixes & features**: Critical iPhone Safari/WebKit `createSvg` fix, v1.0.6-style Big Fat Fish FAB with dual positioning & safe-area bounds recovery, SAG2 local vault pre-indexing & 0-token multi-hop DPP retrieval, DeepSeek web-research custom skill builder, NotebookLM grounded Q&A, and live in-modal ⚙️ appearance drawer.
+- Passes `eslint-plugin-obsidianmd` (0 errors), all 18 test suites, and Playwright iOS WebKit + desktop E2E verification.
+
+**1.1.3**
+
+- **Critical iPhone Safari/WebKit Hotfix**:
   - Fixes a real-device iOS Safari/WebKit `InvalidCharacterError` where passing space-separated class strings to `createSvg()` aborted `AgentModal`, `NotebookModal`, and `AppearanceDrawer` rendering mid-open (leaving an empty modal shell). SVG classes are now applied token-by-token via `classList.add()` with error boundaries.
   - Hardens the v1.0.6-style Big Fat Fish FAB with CSS variable defaults (`right: var(--dsv-fab-right, 16px); bottom: var(--dsv-fab-bottom, 112px)`), dual `setCssProps` + `setCssStyles` positioning, `z-index: 49` (above mobile toolbars, strictly below `--layer-modal: 50`), delayed mobile layout checks, and diagnostic feedback on the Settings **Reset position** button.
   - Hides Obsidian's native mobile `.modal-close-button` cleanly with higher specificity and removes colliding grabber corner hint text.

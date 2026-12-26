@@ -4,12 +4,14 @@ import { readFileSync } from "node:fs";
 
 const prod = process.argv[2] === "production";
 
+const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+const fflateLicense = readFileSync(new URL("./node_modules/fflate/LICENSE", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const banner = `/*
-DeepSeek Vault Agent — built ${new Date().toISOString()}
+DeepSeek Vault Agent v${pkg.version}
 MIT · https://github.com/raf-159357/deepseek-vault-agent
 
 fflate:
-${readFileSync(new URL("./node_modules/fflate/LICENSE", import.meta.url), "utf8")}
+${fflateLicense}
 */`;
 
 const context = await esbuild.context({
